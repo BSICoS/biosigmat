@@ -56,7 +56,7 @@ classdef wavedetTest < matlab.unittest.TestCase
             ecg = data.ecg(1:3*fs);
             [~, ~, wavelets] = wavedet(ecg, fs);
             for k = 1:5
-                bank = wavelets.filters.q_filters(k);
+                bank = wavelets.filters.scaleFilters(k);
                 kernel = conv(bank.Stage(1).Numerator, bank.Stage(2).Numerator);
                 padding = zeros((numel(kernel)-1)/2, 1);
                 % Direct convolution supplies exactly the rows with a full ECG window.

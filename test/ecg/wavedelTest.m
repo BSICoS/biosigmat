@@ -59,6 +59,9 @@ classdef wavedelTest < matlab.unittest.TestCase
         end
 
         function testWaveletReuseAtExcerptBoundary(tc)
+            % Fractional window limits must map to valid ECG samples without warnings.
+            previousWarning = warning('error', 'MATLAB:colon:nonIntegerIndex');
+            tc.addTeardown(@warning, previousWarning);
             data = loadBiosiglibFixtureTable('ecg.medicom_mtd.ecg_respiration', ...
                 'signal_table', 'ecg');
             fs = 256;
@@ -72,6 +75,12 @@ classdef wavedelTest < matlab.unittest.TestCase
             marks(4) = NaN;
             f = wavedel(ecg, fs, marks, wavelets);
             tc.verifyEqual(f, wavedel(ecg.', fs, marks.'));
+            % Previously saved wavelets use the original MAT-file field name.
+            storedField = 'q_filters';
+            oldWavelets = wavelets;
+            oldWavelets.filters.(storedField) = wavelets.filters.scaleFilters;
+            oldWavelets.filters = rmfield(oldWavelets.filters, 'scaleFilters');
+            tc.verifyEqual(wavedel(ecg, fs, marks, oldWavelets), f);
             tc.verifyError(@() wavedel(-ecg, fs, marks, wavelets), 'wavedel:WaveletMismatch');
         end
     end

@@ -4,6 +4,8 @@ This file is the authoritative release history. GitHub Releases reuse the corres
 
 ## Unreleased
 
+- Added `wavedet` for ECG beat detection and `wavedel` for delineating supplied beat times, with optional wavelet reuse.
+
 ## 2.0.0-beta - 2026-11-20
 
 - Breaking: `tidalvolume` now requires the sampling frequency. Replace `tidalvolume(resp, minSamples)` with `tidalvolume(resp, fs, minSamples/fs)`. Crossing separation and optional `MaxGap` are in seconds; complete cycles and their envelopes interpolate independently.

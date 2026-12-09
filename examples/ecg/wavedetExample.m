@@ -21,10 +21,6 @@ ecg = signalsData.ecg;
 t = signalsData.time;
 fs = 256;  % Sampling frequency (Hz)
 
-% Low-pass filter the ECG to remove high-frequency noise.
-[b, a] = butter(4, 20 / (fs/2), 'low');
-ecg = filtfilt(b, a, ecg);
-
 % For one ECG, let wavedet prepare the filters for fs internally.
 [rWaveTimes, qrsTimes] = wavedet(ecg, fs);
 

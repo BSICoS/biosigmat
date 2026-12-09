@@ -1,4 +1,4 @@
-function [rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs)
+function [rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs, varargin)
 % WAVEDET Detect ECG beats and locate the morphological R wave.
 %
 %   RWAVETIMES = WAVEDET(ECG, FS) detects QRS complexes in a finite
@@ -14,28 +14,35 @@ function [rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs)
 %   five-scale wavelet coefficients for reuse with the same ECG and FS.
 %   Otherwise the detector releases each excerpt after processing it.
 %
+%   WAVEDET(..., 'FilterBank', BANK) uses filters prepared by
+%   WAVEDETFILTERS(FS). Omit this option to prepare the filters internally.
+%   The same bank can be used on other ECG recordings sampled at FS.
+%
 %   Example:
 %     [rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs);
 %     fiducials = wavedel(ecg, fs, qrsTimes, wavelets);
 %
-%   See also WAVEDEL, PANTOMPKINS
+%     bank = wavedetfilters(fs);
+%     r1 = wavedet(ecg1, fs, 'FilterBank', bank);
+%     r2 = wavedet(ecg2, fs, 'FilterBank', bank);
+%
+%   See also WAVEDETFILTERS, WAVEDEL, PANTOMPKINS
 
 
-narginchk(2, 2);
+narginchk(2, 4);
 nargoutchk(0, 3);
 
 parser = inputParser;
-addWaveletInputs(parser, mfilename);
-parse(parser, ecg, fs);
+addWaveletInputs(parser, mfilename, fs);
+parse(parser, ecg, fs, varargin{:});
 ecg = double(ecg(:));
 fs = double(fs);
 
-[wavelets, p] = prepareWavelets(ecg, fs, nargout >= 3);
+[wavelets, p] = prepareWavelets(ecg, fs, nargout >= 3, [], parser.Results.FilterBank);
 
-% Carry the QRS history and refractory period across overlapping excerpts.
+% Carry the last QRS and refractory period across overlapping excerpts.
 capacity = round((numel(ecg) - 1) / fs * 2);
 position = struct('qrs', zeros(1, capacity), 'R', nan(1, capacity));
-qrsHistory = [];
 lastQrs = 1;
 numBeats = 0;
 lastAnnotation = 1;
@@ -53,9 +60,9 @@ for k = 1:numel(wavelets.blocks)
     % Detect QRS complexes using the thresholds of this excerpt.
     threshold = 0.5 * sqrt(mean(w.^2, 1, 'omitnan'));
     threshold(4) = 2 * threshold(4);
-    [position, qrsHistory, lastQrs, beatRange, numBeats, blockQrs, p] = ...
+    [position, lastQrs, beatRange, numBeats, blockQrs, p] = ...
         detectQrsBlock(position, firstNewSample, samples, w, threshold(:), ...
-        lastQrs, qrsHistory, numBeats, lastAnnotation, p);
+        lastQrs, numBeats, lastAnnotation, p);
     firstNewSample = block.last;
     if isempty(blockQrs)
         continue;
@@ -81,17 +88,24 @@ rSamples = position.R(keep);
 qrsSamples = position.qrs(keep);
 rWaveTimes = (rSamples(:) - 1) / fs;
 qrsTimes = (qrsSamples(:) - 1) / fs;
+
+% Give the returned transform its own mutable MATLAB filter objects.
+if nargout >= 3 && ~isempty(parser.Results.FilterBank) && wavelets.filters.design == 1
+    for scale = 1:numel(wavelets.filters.scaleFilters)
+        wavelets.filters.scaleFilters(scale) = copy(wavelets.filters.scaleFilters(scale));
+    end
+end
 end
 
 
 %% DETECTQRSBLOCK
-function [position, qrsHistory, lastQrs, beatRange, numBeats, blockQrs, p] = detectQrsBlock( ...
-    position, firstNewSample, recordSamples, w, thresholds, lastQrs, qrsHistory, numBeats, lastAnnotation, p)
+function [position, lastQrs, beatRange, numBeats, blockQrs, p] = detectQrsBlock( ...
+    position, firstNewSample, recordSamples, w, thresholds, lastQrs, numBeats, lastAnnotation, p)
 % DETECTQRSBLOCK Detect the QRS complexes of one excerpt.
 %
-%   [POSITION, QRSHISTORY, LASTQRS, BEATRANGE, NUMBEATS, BLOCKQRS, P] =
+%   [POSITION, LASTQRS, BEATRANGE, NUMBEATS, BLOCKQRS, P] =
 %   DETECTQRSBLOCK(POSITION, FIRSTNEWSAMPLE, RECORDSAMPLES, W, THRESHOLDS,
-%   LASTQRS, QRSHISTORY, NUMBEATS, LASTANNOTATION, P) detects this excerpt's beats.
+%   LASTQRS, NUMBEATS, LASTANNOTATION, P) detects this excerpt's beats.
 %
 %   Detection with the wavelet transform (Martinez et al. 2004, sec. II-D, step 1):
 %     1. Modulus maxima at scale 2^4 above thresholds(4) are followed down to
@@ -120,7 +134,6 @@ function [position, qrsHistory, lastQrs, beatRange, numBeats, blockQrs, p] = det
 %     w               wavelet transform of the excerpt (rows x 5)
 %     thresholds      detection threshold at each scale (5x1)
 %     lastQrs         last detected QRS in recording samples
-%     qrsHistory      QRS samples detected so far in the recording
 %     numBeats        number of beats detected so far
 %     lastAnnotation  last annotated sample of the previous excerpt
 %     p               parameters from waveletDefaults
@@ -129,7 +142,7 @@ function [position, qrsHistory, lastQrs, beatRange, numBeats, blockQrs, p] = det
 %     beatRange       [first last] beat numbers for this excerpt
 %     blockQrs        QRS positions as rows of w
 %     p               refractory period history, updated if adaptation is enabled
-%     The recording positions, QRS history and beat count are updated as well.
+%     The recording positions, last QRS and beat count are updated as well.
 %
 %   Logic identical to the legacy fiducialf (BioSigBrowser, R. Almeida,
 %   J.P. Martinez), except for one fix: see the NOTE in the search-back of
@@ -357,13 +370,7 @@ if ~isempty(n)
 
     % Keep the stronger candidate within each refractory interval.
     if ~isempty(blockQrs)
-        rr = (blockQrs(2:end)-blockQrs(1:end-1));
-        ind = find(rr<ceil(refrper*fs));
-         for auxi=1:length(ind)
-             [~,ii]=min([candidateAmplitude(ind(auxi)) candidateAmplitude(ind(auxi)+1)]);
-             if ii==2, ind(auxi)=ind(auxi)+1; end
-         end
-        blockQrs(ind)=[];
+        blockQrs = resolveRefractoryPeriod(blockQrs, candidateAmplitude, ceil(refrper*fs));
         if abs(recordSamples(blockQrs(1)) - lastQrs)< refrper*fs   % refractory period after the
             blockQrs(1)=[];
         end   % last beat of the previous excerpt
@@ -439,7 +446,6 @@ if ~isempty(n)
                 blockQrs(end)=[];   % the beat is detected in the next one
             end
             if ~isempty(blockQrs)
-                qrsHistory = [qrsHistory recordSamples(blockQrs)];   % QRS times
                 lastQrs = recordSamples(blockQrs(end));
             end
         end
@@ -721,13 +727,24 @@ candidateSamples = [samplesByLine{:}];
 candidateAmplitude = [amplitudeByLine{:}];
 
 % Keep the stronger candidate within each refractory interval.
-rr = (candidateSamples(2:end)-candidateSamples(1:end-1));
-ind = find(rr<ceil(p.refrper(end)*freq));
-
-for auxi=1:length(ind)
-    [~,ii]=min([candidateAmplitude(ind(auxi)) candidateAmplitude(ind(auxi)+1)]);
-    if ii==2, ind(auxi)=ind(auxi)+1; end
-end
-candidateSamples(ind)=[];
+candidateSamples = resolveRefractoryPeriod(candidateSamples, candidateAmplitude, ceil(p.refrper(end)*freq));
 recoveredQrs = candidateSamples +firstSample -1;
+end
+
+
+%% RESOLVEREFRACTORYPERIOD
+function samples = resolveRefractoryPeriod(samples, amplitudes, refractorySamples)
+% RESOLVEREFRACTORYPERIOD Discard the weaker candidate in each close QRS pair.
+%
+%   SAMPLES = RESOLVEREFRACTORYPERIOD(SAMPLES, AMPLITUDES, REFRACTORYSAMPLES)
+%   compares adjacent candidates less than REFRACTORYSAMPLES apart on the
+%   original list. Equal amplitudes discard the earlier candidate.
+
+discard = find(diff(samples) < refractorySamples);
+for k = 1:numel(discard)
+    pair = discard(k):discard(k)+1;
+    [~, weaker] = min(amplitudes(pair));
+    discard(k) = pair(weaker);
+end
+samples(discard) = [];
 end

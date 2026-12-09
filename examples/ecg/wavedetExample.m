@@ -2,7 +2,8 @@
 %
 % This example uses wavedet to detect beats in the Medicom ECG sampled at
 % 256 Hz. The first figure marks both the morphological R wave and the
-% principal deflection of each QRS on the full recording. The final figure
+% principal deflection of each QRS on the full recording. A timing example
+% compares internal preparation with reuse of a filter bank. The final figure
 % compares two recorded beats and shows how reversing the lead polarity
 % can produce a QS complex with a QRS mark and no identifiable R wave.
 
@@ -20,7 +21,11 @@ ecg = signalsData.ecg;
 t = signalsData.time;
 fs = 256;  % Sampling frequency (Hz)
 
-% Detect R waves and retain the principal QRS marks for delineation
+% Low-pass filter the ECG to remove high-frequency noise.
+[b, a] = butter(4, 20 / (fs/2), 'low');
+ecg = filtfilt(b, a, ecg);
+
+% For one ECG, let wavedet prepare the filters for fs internally.
 [rWaveTimes, qrsTimes] = wavedet(ecg, fs);
 
 
@@ -45,6 +50,30 @@ xlabel('Time (s)');
 ylabel('ECG (a.u.)');
 title('Detected R waves and QRS marks');
 legend('ECG', 'Morphological R', 'QRS mark', 'Location', 'best');
+
+%% Reuse a filter bank across recordings at the same sampling frequency
+% Each pass uses the same ECG here so both loops do identical detection work.
+% In a batch, each pass could use a different recording at the same fs.
+% Both loops filter the ECG on every pass. When delineating that same ECG,
+% pass the third output of wavedet to wavedel to reuse the transform as well.
+numPasses = 8;
+tic;
+for pass = 1:numPasses
+    [rInternal, qrsInternal] = wavedet(ecg, fs);
+end
+internalSeconds = toc;
+
+tic;
+bank = wavedetfilters(fs);  % Include this one-time cost in the batch time.
+for pass = 1:numPasses
+    [rWithBank, qrsWithBank] = wavedet(ecg, fs, 'FilterBank', bank);
+end
+reuseSeconds = toc;
+
+assert(isequaln(rInternal, rWithBank) && isequaln(qrsInternal, qrsWithBank));
+% The time saved depends on the record length, sampling frequency and machine.
+fprintf('%d passes: internal %.3f s, shared bank %.3f s (internal/shared %.2fx).\n', ...
+    numPasses, internalSeconds, reuseSeconds, internalSeconds / reuseSeconds);
 
 %% Compare R, R prime and QS in individual beats
 % In the recorded lead the principal QRS mark is on R in beat 105 and on

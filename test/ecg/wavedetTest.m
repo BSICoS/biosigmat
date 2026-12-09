@@ -49,6 +49,23 @@ classdef wavedetTest < matlab.unittest.TestCase
             tc.verifyEqual(coefficients, -flipud(coefficients), 'AbsTol', 1e-12);
         end
 
+        function testDesignedBankIsolation(tc, designedBankFs)
+            ecg = zeros(4*designedBankFs + 1, 1);
+            ecg(2*designedBankFs + 1) = 1;
+            [~, ~, first] = wavedet(ecg, designedBankFs);
+            [~, ~, second] = wavedet(-ecg, designedBankFs);
+            tc.verifyEqual(second.blocks(1).coefficients, -first.blocks(1).coefficients);
+
+            % Modifying a returned filter must not affect another recording.
+            for stage = 1:2
+                numerator = first.filters.scaleFilters(1).Stage(stage).Numerator;
+                first.filters.scaleFilters(1).Stage(stage).Numerator = 2*numerator;
+                tc.verifyEqual(second.filters.scaleFilters(1).Stage(stage).Numerator, numerator);
+            end
+            [~, ~, repeated] = wavedet(ecg, designedBankFs);
+            tc.verifyEqual(repeated.blocks, first.blocks);
+        end
+
         function testDesignedBankExcerptEdges(tc)
             data = loadBiosiglibFixtureTable('ecg.medicom_mtd.ecg_respiration', ...
                 'signal_table', 'ecg');

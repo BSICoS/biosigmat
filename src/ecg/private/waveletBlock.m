@@ -7,16 +7,16 @@ function w = waveletBlock(ecg, bank, block)
 x = ecg(block.start:block.stop);
 if bank.design == 0
     % Remove the initial FIR transient, then compensate each scale's delay.
-    w = applySplineFilters(x', bank.q{1}, bank.q{2}, bank.q{3}, bank.q{4}, bank.q{5});
-    w = w(bank.l(5):end, :);
+    w = applySplineFilters(x', bank.coefficients{1}, bank.coefficients{2}, bank.coefficients{3}, bank.coefficients{4}, bank.coefficients{5});
+    w = w(bank.lengths(5):end, :);
     aligned = zeros(block.last - block.first + 1, 5);
     for scale = 1:5
-        first = bank.d(scale) + 1;
+        first = bank.delays(scale) + 1;
         aligned(:, scale) = w(first:first + size(aligned, 1) - 1, scale);
     end
     w = aligned;
 else
-    w = applyDesignedFilters(x, 1:5, bank.scaleFilters);
+    w = applyDesignedFilters(x, 1:5, bank);
     w = reshape(w, numel(x), 5);
 end
 end
@@ -42,23 +42,23 @@ end
 
 
 %% APPLYDESIGNEDFILTERS
-function wt = applyDesignedFilters(x, scales, scaleFilters)
+function wt = applyDesignedFilters(x, scales, bank)
 % APPLYDESIGNEDFILTERS Apply the designed WaveDet filter bank to an ECG excerpt.
 %
-%   WT = APPLYDESIGNEDFILTERS(X, SCALES, SCALEFILTERS) returns sample-aligned wavelets
+%   WT = APPLYDESIGNEDFILTERS(X, SCALES, BANK) returns sample-aligned wavelets
 %   for SCALES. Samples without full filter support are zero at both
 %   excerpt edges. Adapted from Mariano Llamedo Soria.
 
     [numSamples, numSignals] = size(x);
     wt = zeros(numSamples, numSignals, numel(scales));
     for scaleIndex = 1:numel(scales)
-        % The FIR stage delays add. Their convolution spans 2*delay+1 samples.
-        delay = round(sum(grpdelay(scaleFilters(scales(scaleIndex)), 1)));
-        filterLength = 2*delay + 1;
+        scale = scales(scaleIndex);
+        filterLength = bank.lengths(scale);
+        delay = bank.delays(scale);
         if numSamples < filterLength
             error('wavedet:InsufficientData', 'The ECG is too short for the designed wavelet bank.');
         end
-        filtered = filter(scaleFilters(scales(scaleIndex)), x);
+        filtered = filter(bank.scaleFilters(scale), x);
         % Causal output 2*delay+1 is centered on ECG sample delay+1.
         wt(delay+1:numSamples-delay, :, scaleIndex) = filtered(filterLength:end, :);
     end

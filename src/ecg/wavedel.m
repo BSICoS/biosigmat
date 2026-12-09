@@ -21,6 +21,11 @@ function fiducials = wavedel(ecg, fs, beatTimes, varargin)
 %   FIDUCIALS = WAVEDEL(ECG, FS, BEATTIMES, WAVELETS) reuses the wavelets
 %   returned by WAVEDET on the same ECG and sampling frequency.
 %
+%   FIDUCIALS = WAVEDEL(..., 'FilterBank', BANK) uses filters prepared by
+%   WAVEDETFILTERS(FS) to transform this ECG. With no bank the filters are
+%   prepared internally. If WAVELETS are also supplied, their transform is
+%   reused and the filter bank must still match FS.
+%
 %   FIDUCIALS = WAVEDEL(..., 'RefineQRS', false) keeps the supplied sample
 %   positions. By default the marks are realigned to the principal QRS
 %   deflection when its wavelet slopes can be identified.
@@ -30,14 +35,18 @@ function fiducials = wavedel(ecg, fs, beatTimes, varargin)
 %     fiducials = wavedel(ecg, fs, qrsTimes, wavelets);
 %     qt = fiducials.tWaveOffsetTimes - fiducials.qrsOnsetTimes;
 %
-%   See also WAVEDET, PANTOMPKINS
+%     bank = wavedetfilters(fs);
+%     externalMarks = pantompkins(ecg, fs);
+%     fiducials = wavedel(ecg, fs, externalMarks, 'FilterBank', bank);
+%
+%   See also WAVEDET, WAVEDETFILTERS, PANTOMPKINS
 
 
-narginchk(3, 6);
+narginchk(3, 8);
 nargoutchk(0, 1);
 
 parser = inputParser;
-addWaveletInputs(parser, mfilename);
+addWaveletInputs(parser, mfilename, fs);
 addRequired(parser, 'beatTimes', @(x) isnumeric(x) && isreal(x) && ...
     (isvector(x) || isequal(size(x), [0 0])) && ~any(isinf(x(:))));
 addOptional(parser, 'wavelets', [], @(x) isequal(x, []) || (isstruct(x) && isscalar(x)));
@@ -90,7 +99,7 @@ if ~any(valid)
     return;
 end
 
-[wavelets, p] = prepareWavelets(ecg, fs, true, wavelets);
+[wavelets, p] = prepareWavelets(ecg, fs, true, wavelets, parser.Results.FilterBank);
 if parser.Results.RefineQRS
     beatSamples(valid) = refineWaveletMarks(beatSamples(valid), wavelets, p);
 end
@@ -301,8 +310,8 @@ for k = 1:n
     m1 = zeros(1, 2);
     for j = 1:2
         s = sign(w(pair(j), 3));
-        m2 = follow(w(:, 2), pair(j), s, searchRadius);
-        m1(j) = follow(w(:, 1), m2, s, searchRadius);
+        m2 = follow(w, 2, pair(j), s, searchRadius);
+        m1(j) = follow(w, 1, m2, s, searchRadius);
     end
     if m1(2) <= m1(1)
 
@@ -318,14 +327,14 @@ end
 end
 
 %% FOLLOW
-function m = follow(x, pos, s, searchRadius)
+function m = follow(w, scale, pos, s, searchRadius)
 % FOLLOW Track a modulus maximum to the next finer wavelet scale.
 %
-%   M = FOLLOW(X, POS, S, SEARCHRADIUS) selects the strongest maximum of sign S
-%   in POS +/- SEARCHRADIUS, retaining POS when none is found.
+%   M = FOLLOW(W, SCALE, POS, S, SEARCHRADIUS) selects the strongest maximum
+%   of sign S on SCALE within POS +/- SEARCHRADIUS, retaining POS if absent.
 a = max(1, pos - searchRadius);
-b = min(numel(x), pos + searchRadius);
-seg = x(a:b);
+b = min(size(w, 1), pos + searchRadius);
+seg = w(a:b, scale);
 c = modulusMaxima(seg, 2, 0, s);
 c = c(~isnan(seg(c)));
 if isempty(c)
@@ -453,34 +462,7 @@ for i = 1:length(blockQrs)   % For each beat
     windowEnd = max(1,min(endOffset + blockQrs(i),length(w)));
 
     % Positive maxima and negative minima in the window
-    maxpos = windowStart + modulusMaxima(w(windowStart+1:windowEnd,scale),2,0,+1);
-    minpos = windowStart + modulusMaxima(w(windowStart+1:windowEnd,scale),2,0,-1);
-    [maxim, ind] = max(w(maxpos,scale));   % The biggest of the positive
-    maxpos = maxpos(ind);
-    [minim, ind] = min(w(minpos,scale));   % The biggest of the negative
-    minpos = minpos(ind);
-
-    if isempty(maxpos)   % If no local positive maximum
-        % The maximum will be the first
-        % or the last sample
-        if (w(windowStart,scale)>=w(windowEnd,scale)) && w(windowStart,scale)>0
-            maxpos = windowStart; maxim = w(maxpos,scale);
-        elseif (w(windowEnd,scale)>=w(windowStart,scale)) && w(windowEnd,scale)>0
-            maxpos = windowEnd; maxim = w(maxpos,scale);
-        end
-    end
-    if isempty(minpos)
-        % the minimum will be the first
-        % or the last sample
-        if (w(windowStart,scale)<=w(windowEnd,scale)) && w(windowStart,scale)<0
-            minpos = windowStart; minim = w(minpos,scale);
-        elseif (w(windowEnd,scale)<=w(windowStart,scale)) && w(windowEnd,scale)<0
-            minpos = windowEnd; minim = w(minpos,scale);
-        end
-    end
-
-    absmax = abs(maxim);
-    absmin = abs(minim);
+    [maxpos, minpos, absmax, absmin] = windowExtrema(w, windowStart, windowEnd, scale);
 
     if i<length(blockQrs)
         referenceAmplitude = sqrt(mean(w(blockQrs(i):blockQrs(i+1),scale).^2));
@@ -723,33 +705,7 @@ for i = 1:length(blockQrs)   % For each beat
     else
         % Retry the same window and amplitude criterion at the fallback scale.
 
-        maxpos = windowStart + modulusMaxima(w(windowStart+1:windowEnd,scale2),2,0,+1);
-        minpos = windowStart + modulusMaxima(w(windowStart+1:windowEnd,scale2),2,0,-1);
-        [maxim, ind] = max(w(maxpos,scale2));   % The biggest of the positive
-        maxpos = maxpos(ind);
-        [minim, ind] = min(w(minpos,scale2));   % The biggest of the negative
-        minpos = minpos(ind);
-        if isempty(maxpos)   % If no local positive maximum
-            % The maximum will be the first
-            % or the last sample
-            if (w(windowStart,scale2)>=w(windowEnd,scale2)) && w(windowStart,scale2)>0
-                maxpos = windowStart; maxim = w(maxpos,scale2);
-            elseif (w(windowEnd,scale2)>=w(windowStart,scale2)) && w(windowEnd,scale2)>0
-                maxpos = windowEnd; maxim = w(maxpos,scale2);
-            end
-        end
-        if isempty(minpos)
-            % the minimum will be the first
-            % or the last sample
-            if (w(windowStart,scale2)<=w(windowEnd,scale2)) && w(windowStart,scale2)<0
-                minpos = windowStart; minim = w(minpos,scale2);
-            elseif (w(windowEnd,scale2)<=w(windowStart,scale2)) && w(windowEnd,scale2)<0
-                minpos = windowEnd; minim = w(minpos,scale2);
-            end
-        end
-
-        absmax = abs(maxim);
-        absmin = abs(minim);
+        [maxpos, minpos, absmax, absmin] = windowExtrema(w, windowStart, windowEnd, scale2);
         if i<length(blockQrs)
             referenceAmplitude = sqrt(mean(w(blockQrs(i):blockQrs(i+1),scale2).^2));
         else
@@ -1058,14 +1014,10 @@ function position = delineatePWaves(recordSamples, blockQrs, position, w, beatRa
 %   Inputs as locateQrsWaves, plus lastAnnotation (last annotation of the
 %   previous excerpt, record sample). Outputs Pon, P, Pprima and Poff
 %   in record samples.
-%
-%   Logic identical to the legacy P-wave routines. The fixed options
-%   of the legacy code (variable "changes" = [1 2 4 5]) are kept.
 fs = p.freq;
 
 P = [];  onsetSlope=[]; offsetSlope=[]; Pon=[]; Poff=[];
 Pprima=[];
-changes=[1 2 4 5];   % 3 look for peak on scale 3 instead of scale n
 
 % Detection and boundary thresholds for the P wave.
 
@@ -1075,7 +1027,7 @@ Kpon= p.Kpon;
 Kpoff=p.Kpoff;
 
 if ~isempty(beatRange)
-    for i = 1:length(unique(beatRange(1):beatRange(end)))
+    for i = 1:numel(blockQrs)
         maxapos=[];
         minapos=[];
         minppos=[];
@@ -1121,65 +1073,52 @@ if ~isempty(beatRange)
             hasPWave=0;
         end
         % Use slope polarity and zero crossings to locate one or two P peaks.
-        if hasPWave && (sum(changes==2)==1 || n==4)
-
-            if sum(changes==3)==1
-                m=3;   % zero crossings in the m scale
-            else
-                m=n;   % zero crossings in the m=n scale
-            end
-            if sum(changes==1)==1   % look for other significant extreme points - biphasic P waves
-                if absmax>absmin   % look for a minimum in opposite side to absmin
-                    if maxpos < minpos   % look for a minimum before maxpos
-                        minapos = windowStart + modulusMaxima(w(windowStart+1:maxpos,n),2,0,-1);   % minimum of minima
-                        [minaim, ind] = min(w(minapos,n));
-                        minapos = minapos(ind);
-                        if abs(minaim)<secondaryPeakFraction*absmax   % non significant
-                            minapos=[];
-                        end
-                    else   % look for a minimum after maxpos
-                        minppos = maxpos + modulusMaxima(w(maxpos+1:windowEnd,n),2,0,-1);   % minimum of minima
-                        [minpim, ind] = min(w(minppos,n));
-                        minppos = minppos(ind);
-                        if abs(minpim)<secondaryPeakFraction*absmax   % non significant
-                            minppos=[];
-                        end
+        if hasPWave
+            % Look for a significant third extremum in biphasic P waves.
+            if absmax>absmin   % look for a minimum in opposite side to absmin
+                if maxpos < minpos   % look for a minimum before maxpos
+                    minapos = windowStart + modulusMaxima(w(windowStart+1:maxpos,n),2,0,-1);   % minimum of minima
+                    [minaim, ind] = min(w(minapos,n));
+                    minapos = minapos(ind);
+                    if abs(minaim)<secondaryPeakFraction*absmax   % non significant
+                        minapos=[];
                     end
-                else   % look for a maximum in opposite side to absmax
-                    if minpos<maxpos   % look for a maximum before minpos
-                        maxapos = windowStart + modulusMaxima(w(windowStart+1:minpos,n),2,0,1);   % maximum of maxima
-                        [maxaim, ind] = max(w(maxapos,n));
-                        maxapos = maxapos(ind);
-                        if abs(maxaim)<secondaryPeakFraction*absmin   % non significant
-                            maxapos=[];
-                        end
-                    else   % look for a maximum after minpos
-                        maxppos = minpos + modulusMaxima(w(minpos+1:windowEnd,n),2,0,1);   % maximum of maxima
-                        [maxpim, ind] = max(w(maxppos,n));
-                        maxppos = maxppos(ind);
-                        if abs(maxpim)<secondaryPeakFraction*absmin   % non significant
-                            maxppos=[];
-                        end
+                else   % look for a minimum after maxpos
+                    minppos = maxpos + modulusMaxima(w(maxpos+1:windowEnd,n),2,0,-1);   % minimum of minima
+                    [minpim, ind] = min(w(minppos,n));
+                    minppos = minppos(ind);
+                    if abs(minpim)<secondaryPeakFraction*absmax   % non significant
+                        minppos=[];
+                    end
+                end
+            else   % look for a maximum in opposite side to absmax
+                if minpos<maxpos   % look for a maximum before minpos
+                    maxapos = windowStart + modulusMaxima(w(windowStart+1:minpos,n),2,0,1);   % maximum of maxima
+                    [maxaim, ind] = max(w(maxapos,n));
+                    maxapos = maxapos(ind);
+                    if abs(maxaim)<secondaryPeakFraction*absmin   % non significant
+                        maxapos=[];
+                    end
+                else   % look for a maximum after minpos
+                    maxppos = minpos + modulusMaxima(w(minpos+1:windowEnd,n),2,0,1);   % maximum of maxima
+                    [maxpim, ind] = max(w(maxppos,n));
+                    maxppos = maxppos(ind);
+                    if abs(maxpim)<secondaryPeakFraction*absmin   % non significant
+                        maxppos=[];
                     end
                 end
             end
             if isempty(maxapos)&& isempty(minapos)&&isempty(maxppos)&& isempty(minppos)
                 if maxpos < minpos   % normal P wave
                     if minpos - maxpos >2
-                        ind = zeroCrossing(w(maxpos:minpos,m));   % First zero crossing after maxpos
-                        if isempty(ind) && sum(changes==5)==1   % look in  the n scale
-                            ind = zeroCrossing(w(maxpos:minpos,n));
-                        end
+                        ind = zeroCrossing(w(maxpos:minpos,n));   % First zero crossing after maxpos
                         P = maxpos + ind -1;
                         onsetSlope = maxpos;   % For detecting onset and offset
                         offsetSlope = minpos;
                     end
                 else   % inverted P wave
                     if maxpos -minpos >2
-                        ind = zeroCrossing(w(minpos:maxpos,m));   % First zero crossing after minpos
-                        if isempty(ind) && sum(changes==5)==1   % look in  the n scale
-                            ind = zeroCrossing(w(minpos:maxpos,n));
-                        end
+                        ind = zeroCrossing(w(minpos:maxpos,n));   % First zero crossing after minpos
                         P = minpos + ind -1;
                         onsetSlope = minpos;   % For detecting onset and offset
                         offsetSlope = maxpos;
@@ -1188,36 +1127,24 @@ if ~isempty(beatRange)
             elseif ~isempty(maxapos)|| ~isempty(maxppos)   % P bifasica + -
                 [extra]= sort([minpos maxpos maxapos maxppos]);
                 if extra(2)-extra(1) >2
-                    ind = zeroCrossing(w(extra(1):extra(2),m));   % First zero crossing after onsetSlope
-                    if isempty(ind) && sum(changes==5)==1   % look in  the n scale
-                        ind = zeroCrossing(w(extra(1):extra(2),n));
-                    end
+                    ind = zeroCrossing(w(extra(1):extra(2),n));   % First zero crossing after onsetSlope
                     P = extra(1) + ind -1;
                     onsetSlope=extra(1);   % For detecting onset, offset
                 end
                 if extra(3)-extra(2) >2
-                    ind = zeroCrossing(w(extra(2):extra(3),m));   % First zero crossing after extra
-                    if isempty(ind) && sum(changes==5)==1   % look in  the n scale
-                        ind = zeroCrossing(w(extra(2):extra(3),n));
-                    end
+                    ind = zeroCrossing(w(extra(2):extra(3),n));   % First zero crossing after extra
                     Pprima = extra(2) + ind -1;
                     offsetSlope=extra(3);   % For detecting onset, offset
                 end
             elseif ~isempty(minapos)|| ~isempty(minppos)   % P bifasica - +
                 [extra]= sort([minpos maxpos minapos minppos]);   % For detecting onset, offset and intermediate extreme
                 if extra(2)-extra(1) >2
-                    ind = zeroCrossing(w(extra(1):extra(2),m));   % First zero crossing after onsetSlope
-                    if isempty(ind) && sum(changes==5)==1   % look in  the n scale
-                        ind = zeroCrossing(w(extra(1):extra(2),n));
-                    end
+                    ind = zeroCrossing(w(extra(1):extra(2),n));   % First zero crossing after onsetSlope
                     P = extra(1) + ind -1;
                     onsetSlope=extra(1);   % For detecting onset, offset
                 end
                 if extra(3)-extra(2) >2
-                    ind = zeroCrossing(w(extra(2):extra(3),m));   % First zero crossing after extra
-                    if isempty(ind) && sum(changes==5)==1   % look in  the n scale
-                        ind = zeroCrossing(w(extra(2):extra(3),n));
-                    end
+                    ind = zeroCrossing(w(extra(2):extra(3),n));   % First zero crossing after extra
                     Pprima = extra(2) + ind -1;
                     offsetSlope=extra(3);   % For detecting onset, offset
                 end
@@ -1231,11 +1158,8 @@ if ~isempty(beatRange)
                 windowSamples = offsetSlope:min(offsetSlope+p.pBoundaryWindow*fs,windowEnd);
                 Poff = waveBoundary('offset', offsetSlope, w(windowSamples,n), Kpoff);
             end
-            if isempty(P)&& sum(changes==4)==1
-                Pon=[];Poff=[];P=[];
-            end
-            if (isempty(Pon) || isempty(Poff))
-                Pon=[];Poff=[];P=[];   % Both P-wave boundaries are required.
+            if isempty(P) || isempty(Pon) || isempty(Poff)
+                Pon=[];Poff=[];P=[];   % A P wave needs its peak and both boundaries.
             end
             maxpos=[]; minpos=[];
         else
@@ -1278,31 +1202,7 @@ function [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks( ...
 %   W(:,n) in [windowStart, windowEnd] (or the window ends if there are none), and
 %   whether they form a P wave. The extrema must be less than 0.11 s apart
 %   and both must exceed pDetectionFraction times the reference amplitude.
-    maxpos = windowStart + modulusMaxima(w(windowStart+1:windowEnd,n),2,0,+1);
-    minpos = windowStart + modulusMaxima(w(windowStart+1:windowEnd,n),2,0,-1);
-    [maxim, ind] = max(w(maxpos,n));
-    maxpos = maxpos(ind);
-    [minim, ind] = min(w(minpos,n));
-    minpos = minpos(ind);
-
-    % If no local maxima and minima, take first or last sample
-    if isempty(maxpos)
-        if (w(windowStart,n)>=w(windowEnd,n)) && w(windowStart,n)>0
-            maxpos = windowStart; maxim = w(maxpos,n);
-        elseif (w(windowEnd,n)>=w(windowStart,n)) && w(windowEnd,n)>0
-            maxpos = windowEnd; maxim = w(maxpos,n);
-        end
-    end
-    if isempty(minpos)
-        if (w(windowStart,n)<=w(windowEnd,n)) && w(windowStart,n)<0
-            minpos = windowStart; minim = w(minpos,n);
-        elseif (w(windowEnd,n)<=w(windowStart,n)) && w(windowEnd,n)<0
-            minpos = windowEnd; minim = w(minpos,n);
-        end
-    end
-
-    absmax = abs(maxim);
-    absmin = abs(minim);
+    [maxpos, minpos, absmax, absmin] = windowExtrema(w, windowStart, windowEnd, n);
 
     % Scale the threshold to the preceding RR. At the left edge, the reference
     % uses the absolute mean of the available samples.
@@ -1324,4 +1224,43 @@ function [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks( ...
     if isempty(hasPWave)
         hasPWave = 0;
     end
+end
+
+
+%% WINDOWEXTREMA
+function [maxPos, minPos, maxMagnitude, minMagnitude] = windowExtrema(w, windowStart, windowEnd, scale)
+% WINDOWEXTREMA Find the strongest positive and negative slopes in a wave window.
+%
+%   [MAXPOS, MINPOS, MAXMAGNITUDE, MINMAGNITUDE] = WINDOWEXTREMA(W,
+%   WINDOWSTART, WINDOWEND, SCALE) finds signed modulus maxima on SCALE.
+%   For each missing polarity, the corresponding extremum at either end can
+%   supply the slope. An endpoint tie selects the first sample. A missing
+%   slope has an empty position and magnitude.
+
+window = w(windowStart+1:windowEnd, scale);
+positive = windowStart + modulusMaxima(window, 2, 0, 1);
+negative = windowStart + modulusMaxima(window, 2, 0, -1);
+[maxValue, index] = max(w(positive, scale));
+maxPos = positive(index);
+[minValue, index] = min(w(negative, scale));
+minPos = negative(index);
+
+if isempty(maxPos)
+    if w(windowStart, scale) >= w(windowEnd, scale) && w(windowStart, scale) > 0
+        maxPos = windowStart;
+    elseif w(windowEnd, scale) >= w(windowStart, scale) && w(windowEnd, scale) > 0
+        maxPos = windowEnd;
+    end
+    maxValue = w(maxPos, scale);
+end
+if isempty(minPos)
+    if w(windowStart, scale) <= w(windowEnd, scale) && w(windowStart, scale) < 0
+        minPos = windowStart;
+    elseif w(windowEnd, scale) <= w(windowStart, scale) && w(windowEnd, scale) < 0
+        minPos = windowEnd;
+    end
+    minValue = w(minPos, scale);
+end
+maxMagnitude = abs(maxValue);
+minMagnitude = abs(minValue);
 end

@@ -140,6 +140,7 @@ function [position, lastQrs, beatRange, numBeats, blockQrs, p] = detectQrsBlock(
 %   Logic identical to the legacy fiducialf (BioSigBrowser, R. Almeida,
 %   J.P. Martinez), except for one fix: see the NOTE in the search-back of
 %   the initial gap.
+search = waveletSearch();
 fs = p.freq;
 if p.refractoryReduction>=1
     p.refractoryReduction=0.9;
@@ -153,86 +154,39 @@ first = max(ceil(fs*p.firstmin), first - ceil(1*fs));
 
 % Follow same-polarity modulus maxima from scale 4 down to scale 1.
 % Each column of m tracks one candidate across the four scales.
-n = modulusMaxima(w(:,4),first,thresholds(4),0);
+n = search.modulusMaxima(w(:,4),first,thresholds(4),0);
 
 if ~isempty(n)
     polarity = sign(w(n,4))';   % Maximum or minimum?
     searchRadius = ceil(fs*p.nghbhd);   % Definition of neighborhood 25 ms.
     m = zeros(4,length(n));
     m(4,:) = n';   % Positions of maximum moduli
-    for k = 1:size(m,2)   % For each maximum at scale 4
-        n3 = modulusMaxima(w(max(1,n(k)-searchRadius):min(n(k)+searchRadius,size(w,1)),3),2,thresholds(3),polarity(k));
-        n3 =n(k)-searchRadius-1+n3;   % Check the neighborhood at scale 3
-        num = length(n3);
-        if num>0
-            if num==1   % If only one neighbour maximum
-                m(3,k)= n3;   % at scale 3
-            elseif num>1   % If more than one
-                amplitudes = abs(w(n3,3));
+    for scale = 3:-1:1
+        for k = 1:size(m,2)
+            center = m(scale+1,k);
+            firstSample = center - searchRadius;
+            lastSample = min(center + searchRadius, size(w,1));
+            segment = w(max(firstSample,1):lastSample, scale);
+            peaks = search.modulusMaxima(segment, 2, thresholds(scale), polarity(k));
+            % Main detection indexes peaks relative to the nominal window start.
+            peaks = firstSample - 1 + peaks;
+            if isscalar(peaks)
+                m(scale,k) = peaks;
+            elseif ~isempty(peaks)
+                amplitudes = abs(w(peaks,scale));
                 if peakRatio > 1 && any(isfinite(amplitudes) & amplitudes > 0)
-                    % Main detection follows the strongest of the available peaks.
-                    [~,ind]=max(amplitudes);
-                    m(3,k)= n3(ind);
-                else   % Choose the one with minimum distance
-                    [~,ind]=min(abs(m(4,k)-n3));
-                    m(3,k)= n3(ind);
+                    [~, index] = max(amplitudes);
+                else
+                    [~, index] = min(abs(center - peaks));
                 end
+                m(scale,k) = peaks(index);
             end
         end
+        % Discard lines that could not be followed to this scale.
+        missing = m(scale,:) == 0;
+        m(:,missing) = [];
+        polarity(missing) = [];
     end
-    ind = find(m(3,:)==0);   % Discard all maximum lines with no
-    m(:,ind) = [];   % associated maximum at scale 3
-    polarity(ind)= [];
-
-    % Search for maximum modula in the neighborhood at scale 2
-    for k = 1:size(m,2)
-        n2 =modulusMaxima(w(max(1,m(3,k)-searchRadius):min(m(3,k)+searchRadius,size(w,1)),2),2,thresholds(2),polarity(k));
-        n2 =m(3,k)-searchRadius-1+n2;
-        num = length(n2);
-        if num>0
-            if num==1   % If only one neighbour maximum
-                m(2,k)= n2;   % at scale 2
-            elseif num>1   % If more than one
-                amplitudes = abs(w(n2,2));
-                if peakRatio > 1 && any(isfinite(amplitudes) & amplitudes > 0)
-                    [~,ind]=max(amplitudes);
-                    m(2,k)= n2(ind);
-                else   % shortest distance
-                    [~,ind]=min(abs(m(3,k)-n2));
-                    m(2,k)= n2(ind);
-                end
-            end
-        end
-    end
-
-    ind = find(m(2,:)==0);   % Discard all maximum lines with no
-
-    m(:,ind) = [];   % associated maximum at scale 2
-    polarity(ind)=[];
-
-    for k = 1:size(m,2)
-        n1 = modulusMaxima(w(max(1,m(2,k)-searchRadius):min(m(2,k)+searchRadius,size(w,1)),1),2,thresholds(1),polarity(k));
-        n1 =m(2,k)-searchRadius-1+n1;
-        num = length(n1);
-        if num>0
-            if num==1   % If only one neighbour maximum
-                m(1,k)= n1;   % at scale 1
-            elseif num>1   % If more than one
-                amplitudes = abs(w(n1,1));
-                if peakRatio > 1 && any(isfinite(amplitudes) & amplitudes > 0)
-                    [~,ind]=max(amplitudes);
-                    m(1,k)= n1(ind);
-                else   % shortest distance
-                    [~,ind]=min(abs(m(2,k)-n1));
-                    m(1,k)= n1(ind);
-                end
-            end
-        end
-    end
-    ind = find(m(1,:)==0);   % Discard all maximum lines with no
-
-    m(:,ind) = [];   % associated maximum at scale 1
-    polarity(ind)=[];
     % Reject weak maxima lines using their log magnitude at scale 3.
     alpha = log(abs(w(m(3,:),3)));
     th=min(p.thmax,mean(alpha)-p.thfraction);
@@ -317,9 +271,9 @@ if ~isempty(n)
     linesToRemove = false(1, size(m,2));
     % Require a nearby scale-2 extremum on at least one side.
     for ii=1:size(m,2)
-        pa = adjacentExtremum('before', w(max(1,m(2,ii)-round(p.pictime*fs)):m(2,ii),2),m(2,ii));
+        pa = search.adjacentExtremum('before', w(max(1,m(2,ii)-round(p.pictime*fs)):m(2,ii),2),m(2,ii));
         % first peak before detected qrs position at scale 2
-        pp = adjacentExtremum('after', w(m(2,ii):min(size(w,1),m(2,ii)+round(p.pictime*fs)),2),m(2,ii));
+        pp = search.adjacentExtremum('after', w(m(2,ii):min(size(w,1),m(2,ii)+round(p.pictime*fs)),2),m(2,ii));
         if isempty(pa) && isempty(pp)
             linesToRemove(ii) = true;
         end
@@ -327,39 +281,8 @@ if ~isempty(n)
     m(:,linesToRemove)=[];
     polarity(linesToRemove)=[];
     % Mark each QRS at the scale-1 zero crossing between opposite slopes.
-    crossingWindow = ceil(p.timelapthr*fs);   % the two maximum lines defining a QRS
-    % should not be separated more than timelapthr
-    samplesByLine = cell(1, size(m,2));
-    amplitudeByLine = cell(1, size(m,2));
-    if size(m,2)>1
-        for l = find(polarity>0)   % For each positive maximum line
-            if (l==1)   % Special case: first line
-                if (polarity(2)<0)&&(m(1,2)-m(1,1)<thresinterval)
-                    ind = zeroCrossing(w(m(1,l):min(m(1,l)+crossingWindow,size(w,1)),1));
-                    % Zero crossing at scale 1
-                    samplesByLine{l} = ind+m(1,l)-1;
-                    amplitudeByLine{l} = abs(w(m(1,l))-w(m(1,l+1)));
-                end
-            elseif (l==size(m,2))   % Special case: last line
-                if (polarity(l-1)<0)&&(m(1,end)-m(1,end-1)<thresinterval)
-                    ind = zeroCrossing(w(m(1,l-1):min(m(1,l-1)+crossingWindow,size(w,1)),1));
-                    samplesByLine{l} = ind+m(1,l-1)-1;
-                    amplitudeByLine{l} = abs(w(m(1,l-1))-w(m(1,l)));
-                end
-            elseif polarity(l+1)<0 && ((polarity(l-1)>0) ...
-                    || ((m(1,l+1)-m(1,l))<(m(1,l)-m(1,l-1))))
-                ind = zeroCrossing(w(m(1,l):min(m(1,l)+crossingWindow,size(w,1)),1));
-                samplesByLine{l} = ind+m(1,l)-1;
-                amplitudeByLine{l} = abs(w(m(1,l))-w(m(1,l+1)));
-            elseif polarity(l-1)<0
-                ind = zeroCrossing(w(m(1,l-1):min(m(1,l-1)+crossingWindow,size(w,1)),1));
-                samplesByLine{l} = ind+m(1,l-1)-1;
-                amplitudeByLine{l} = abs(w(m(1,l-1))-w(m(1,l)));
-            end
-        end
-    end
-    blockQrs = [samplesByLine{:}];
-    candidateAmplitude = [amplitudeByLine{:}];
+    crossingWindow = ceil(p.timelapthr*fs);
+    [blockQrs, candidateAmplitude] = pairQrsSlopes(w(:,1), m, polarity, thresinterval, crossingWindow);
 
     % Keep the stronger candidate within each refractory interval.
     if ~isempty(blockQrs)
@@ -473,6 +396,7 @@ function recoveredQrs = searchBackQrs(w, firstSample, thresholds, regularityThre
 %   RECOVEREDQRS  recovered QRS positions in excerpt samples
 %
 %   Logic identical to the legacy searchbk.
+search = waveletSearch();
 freq = p.freq;
 
 searchbackRegularityMargin=p.searchbackRegularityMargin;
@@ -483,7 +407,7 @@ crossingWindow = ceil(p.timelapthr*freq);
 thresholds = thresholds/2;
 thresholds(4) = thresholds(4)/2;
 
-n = modulusMaxima(w(:,4),2,thresholds(4),0);   % Search maximum moduli at scale 4
+n = search.modulusMaxima(w(:,4),2,thresholds(4),0);   % Search maximum moduli at scale 4
 searchRadius = ceil(freq*p.nghbhd);
 
 % Each column follows one candidate from scale 4 to the finer scales.
@@ -493,79 +417,31 @@ if ~isempty(n)
     m(4,:) = n';
 end
 
-for k = 1:size(m,2)
-    window = [max(n(k)-searchRadius,1), min(n(k)+searchRadius,size(w,1))];
-    n3 = modulusMaxima(w(window(1):window(2),3),2,thresholds(3),polarity(k));
-    n3 =window(1)-1+n3;
-    num = length(n3);
-    if num>0
-        if num==1
-            m(3,k)= n3;
-        elseif num>1
-            amplitudes = abs(w(n3,3));
+for scale = 3:-1:1
+    for k = 1:size(m,2)
+        center = m(scale+1,k);
+        firstSampleInWindow = max(center - searchRadius, 1);
+        lastSampleInWindow = min(center + searchRadius, size(w,1));
+        segment = w(firstSampleInWindow:lastSampleInWindow, scale);
+        peaks = search.modulusMaxima(segment, 2, thresholds(scale), polarity(k));
+        peaks = firstSampleInWindow - 1 + peaks;
+        if isscalar(peaks)
+            m(scale,k) = peaks;
+        elseif ~isempty(peaks)
+            amplitudes = abs(w(peaks,scale));
+            % Search-back follows the strongest peak only if it stands alone.
             if nnz(max(amplitudes)./amplitudes < peakRatio) == 1
-                [~,ind]=max(amplitudes);
-                m(3,k)= n3(ind);
-            else   % minimum distance
-                [~,ind]=min(abs(m(4,k)-n3));
-                m(3,k)= n3(ind);
+                [~, index] = max(amplitudes);
+            else
+                [~, index] = min(abs(center - peaks));
             end
+            m(scale,k) = peaks(index);
         end
     end
+    missing = m(scale,:) == 0;
+    m(:,missing) = [];
+    polarity(missing) = [];
 end
-ind = find(m(3,:)==0);
-m(:,ind) = [];
-polarity(ind) = [];
-
-% Search for maximum moduli in the neighborhood at scale 2
-for k = 1:size(m,2)
-    window = [max(m(3,k)-searchRadius,1), min(m(3,k)+searchRadius,size(w,1))];
-    n2 =modulusMaxima(w(window(1):window(2),2),2,thresholds(2),polarity(k));
-    n2 =window(1)-1+n2;
-    num = length(n2);
-    if num>0
-        if num==1
-            m(2,k)= n2;
-        elseif num>1
-            amplitudes = abs(w(n2,2));
-            if nnz(max(amplitudes)./amplitudes < peakRatio) == 1
-                [~,ind]=max(amplitudes);
-                m(2,k)= n2(ind);
-            else   % shortest distance
-                [~,ind]=min(abs(m(3,k)-n2));
-                m(2,k)= n2(ind);
-            end
-        end
-    end
-end
-ind = find(m(2,:)==0);
-m(:,ind) = [];
-polarity(ind) = [];
-
-for k = 1:size(m,2)
-    window = [max(m(2,k)-searchRadius,1), min(m(2,k)+searchRadius,size(w,1))];
-    n1 =modulusMaxima(w(window(1):window(2),1),2,thresholds(1),polarity(k));
-    n1 =window(1)-1+n1;
-    num = length(n1);
-    if num>0
-        if num==1
-            m(1,k)= n1;
-        elseif num>1
-            amplitudes = abs(w(n1,1));
-            if nnz(max(amplitudes)./amplitudes < peakRatio) == 1
-                [~,ind]=max(amplitudes);
-                m(1,k)= n1(ind);
-            else   % shortest distance
-                [~,ind]=min(abs(m(2,k)-n1));
-                m(1,k)= n1(ind);
-            end
-        end
-    end
-end
-
-ind = find(m(1,:)==0);   % Discard all maximum lines with no
-m(:,ind) = [];   % associated maximum at scale 1
-polarity(ind) = [];
 
 % Reject weak maxima lines using the lower search-back threshold.
 alpha = log(abs(w(m(3,:),3)));
@@ -673,9 +549,9 @@ end
 linesToRemove = false(1, size(m,2));
 % During search-back, require a scale-2 extremum on both sides.
 for ii=1:size(m,2)
-    pa = adjacentExtremum('before', w(max(1,m(2,ii)-round(p.pictime*freq)):m(2,ii),2),m(2,ii));
+    pa = search.adjacentExtremum('before', w(max(1,m(2,ii)-round(p.pictime*freq)):m(2,ii),2),m(2,ii));
     % first peak before detected qrs position at scale 2
-    pp = adjacentExtremum('after', w(m(2,ii):min(size(w,1),m(2,ii)+round(p.pictime*freq)),2),m(2,ii));
+    pp = search.adjacentExtremum('after', w(m(2,ii):min(size(w,1),m(2,ii)+round(p.pictime*freq)),2),m(2,ii));
 
     if isempty(pa) || isempty(pp)
         linesToRemove(ii) = true;
@@ -686,42 +562,59 @@ m(:,linesToRemove)=[];
 polarity(linesToRemove)=[];
 
 % Pair opposite slopes and mark the first scale-1 zero crossing.
-samplesByLine = cell(1, size(m,2));
-amplitudeByLine = cell(1, size(m,2));
-if length(polarity)>1
-    for l = find(polarity>0)
-        if (l==1)
-            if (polarity(2)<0)&&(m(1,2)-m(1,1)<thresinterval)
-                ind = zeroCrossing(w(m(1,l):min(m(1,l)+crossingWindow,size(w,1)),1));
-                % Zero crossing at scale 1
-                samplesByLine{l} = ind+m(1,l)-1;
-                amplitudeByLine{l} = abs(w(m(1,l))-w(m(1,l+1)));
-            end
-        elseif (l==size(m,2))   % Special case: last line
-            if (polarity(l-1)<0)&&(m(1,end)-m(1,end-1)<thresinterval)
-                ind = zeroCrossing(w(m(1,l-1):min(m(1,l-1)+crossingWindow,size(w,1)),1));
-                samplesByLine{l} = ind+m(1,l-1)-1;
-                amplitudeByLine{l} = abs(w(m(1,l-1))-w(m(1,l)));
-            end
-        elseif polarity(l+1)<0 && ((polarity(l-1)>0) ...
-                || ((m(1,l+1)-m(1,l))<(m(1,l)-m(1,l-1))))
-            ind = zeroCrossing(w(m(1,l):min(m(1,l)+crossingWindow,size(w,1)),1));
-            samplesByLine{l} = ind+m(1,l)-1;
-            amplitudeByLine{l} = abs(w(m(1,l))-w(m(1,l+1)));
-        elseif polarity(l-1)<0
-            ind = zeroCrossing(w(m(1,l-1):min(m(1,l-1)+crossingWindow,size(w,1)),1));
-            samplesByLine{l} = ind+m(1,l-1)-1;
-            amplitudeByLine{l} = abs(w(m(1,l-1))-w(m(1,l)));
-        end
-    end
-end
-
-candidateSamples = [samplesByLine{:}];
-candidateAmplitude = [amplitudeByLine{:}];
+[candidateSamples, candidateAmplitude] = pairQrsSlopes(w(:,1), m, polarity, thresinterval, crossingWindow);
 
 % Keep the stronger candidate within each refractory interval.
 candidateSamples = resolveRefractoryPeriod(candidateSamples, candidateAmplitude, ceil(p.refrper(end)*freq));
 recoveredQrs = candidateSamples +firstSample -1;
+end
+
+
+%% PAIRQRSSLOPES
+function [samples, amplitudes] = pairQrsSlopes(detail, lines, polarity, maxEdgeDistance, crossingWindow)
+% PAIRQRSSLOPES Locate a QRS candidate from two opposite wavelet slopes.
+%
+%   [SAMPLES, AMPLITUDES] = PAIRQRSSLOPES(DETAIL, LINES, POLARITY,
+%   MAXEDGEDISTANCE, CROSSINGWINDOW) uses scale-1 DETAIL and the first row
+%   of LINES. At an outer line the neighbour must be within MAXEDGEDISTANCE.
+%   At an interior positive line choose the closest adjacent negative line,
+%   preferring the preceding one on a tie. Search from the earlier slope
+%   through CROSSINGWINDOW samples ahead for the first zero crossing.
+%   Return candidate samples and slope differences for refractory selection.
+
+search = waveletSearch();
+lineCount = size(lines,2);
+samplesByLine = cell(1,lineCount);
+amplitudeByLine = cell(1,lineCount);
+if lineCount > 1
+    peaks = lines(1,:);
+    for k = find(polarity > 0)
+        if k == 1
+            if polarity(2) >= 0 || peaks(2) - peaks(1) >= maxEdgeDistance
+                continue;
+            end
+            left = 1;
+        elseif k == lineCount
+            if polarity(k-1) >= 0 || peaks(k) - peaks(k-1) >= maxEdgeDistance
+                continue;
+            end
+            left = k-1;
+        elseif polarity(k+1) < 0 && (polarity(k-1) > 0 || peaks(k+1)-peaks(k) < peaks(k)-peaks(k-1))
+            left = k;
+        elseif polarity(k-1) < 0
+            left = k-1;
+        else
+            continue;
+        end
+        first = peaks(left);
+        last = min(first + crossingWindow, numel(detail));
+        crossing = search.zeroCrossing(detail(first:last));
+        samplesByLine{k} = crossing + first - 1;
+        amplitudeByLine{k} = abs(detail(first) - detail(peaks(left+1)));
+    end
+end
+samples = [samplesByLine{:}];
+amplitudes = [amplitudeByLine{:}];
 end
 
 

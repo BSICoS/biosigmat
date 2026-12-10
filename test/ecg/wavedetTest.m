@@ -36,6 +36,20 @@ classdef wavedetTest < matlab.unittest.TestCase
             tc.verifySize(qrs, [0 1]);
         end
 
+        function testSearchBackRecoversWeakQrs(tc)
+            data = loadBiosiglibFixtureTable('ecg.medicom_mtd.ecg_respiration', ...
+                'signal_table', 'ecg');
+            fs = 256;
+            ecg = data.ecg(1:10*fs);
+            t = (0:numel(ecg)-1).'/fs;
+            weakBeat = (1427-1)/fs;
+            % Reduce the eighth QRS to 40% amplitude, tapering into the
+            % surrounding ECG. Search-back recovers it at its original sample.
+            taper = max(0, min(1, (0.22 - abs(t-weakBeat))/0.07));
+            [~, qrs] = wavedet(ecg.*(1 - 0.6*taper), fs);
+            tc.verifyEqual(qrs(abs(qrs-weakBeat) < 0.25), weakBeat);
+        end
+
         function testAdaptedBankSampleAlignment(tc, adaptedBankFs)
             % An impulse at two seconds centers every differentiating
             % wavelet on that sample, across sampling frequencies.

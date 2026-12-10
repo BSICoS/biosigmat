@@ -75,6 +75,7 @@ function [position, onsetPeaks] = locateQrsWaves(recordSamples, blockQrs, positi
 %   Logic identical to the legacy qrswavef. Known legacy behaviours kept:
 %   Rprimarestriction2 is not used (Rprimarestriction1 is used instead);
 %   in negative QRS, zp/zpp are zero crossings of W(:,2) instead of W(:,1).
+search = waveletSearch();
 fs = p.freq;
 
 % Search windows and amplitude thresholds around the main QRS deflection.
@@ -131,14 +132,14 @@ for i = 1:length(blockQrs)
     maxSlope = max(abs(w(round(slopeSamples),2)));
 
     % pa and pp are scale-2 slope peaks before and after the main QRS mark.
-    pa = adjacentExtremum('before', w(max(qrs-round(qrsHalfWindow*(fs)),1):qrs,2),qrs);
-    pp = adjacentExtremum('after', w(qrs:min(size(w,1),qrs+round(qrsHalfWindow*(fs))),2),qrs);
+    pa = search.adjacentExtremum('before', w(max(qrs-round(qrsHalfWindow*(fs)),1):qrs,2),qrs);
+    pp = search.adjacentExtremum('after', w(qrs:min(size(w,1),qrs+round(qrsHalfWindow*(fs))),2),qrs);
     apa = w(pa,2);   % Amplitudes of pa and pp at scale 2
     app = w(pp,2);
 
     % For same-sign slopes, look on both sides for an opposite slope.
     if (sign(apa)==sign(app))
-        paux =modulusMaxima(w(pp+1:min(pp+round(qrsHalfWindow*(fs)),size(w,1)),2),2,0,-sign(app));
+        paux =search.modulusMaxima(w(pp+1:min(pp+round(qrsHalfWindow*(fs)),size(w,1)),2),2,0,-sign(app));
         if paux
             pp2 = pp + paux(1);
         else
@@ -146,7 +147,7 @@ for i = 1:length(blockQrs)
         end
         % If there is the next 100 ms some modulus maximum of the contrary sign of app
 
-        paux=modulusMaxima(flipud(w(max(1,pa-round(prePeakWindow*(fs))):pa-1,2)),2,0,-sign(apa));
+        paux=search.modulusMaxima(flipud(w(max(1,pa-round(prePeakWindow*(fs))):pa-1,2)),2,0,-sign(apa));
         if paux
             pa2 = pp - paux(1);
         else
@@ -177,8 +178,8 @@ for i = 1:length(blockQrs)
     end
 
     % Extend the main slopes over nearby notches of the same polarity.
-    paa = modulusMaxima(flipud(w(max(1,pa-round(prePeakWindow*(fs))):pa-1,2)),2,umbral*maxSlope,sign(w(pa,2)));
-    ppp = modulusMaxima(w(pp+1:fix(min(pp+round(postPeakWindow*(fs)),size(w,1))),2),2,umbral*maxSlope,sign(w(pp,2)));
+    paa = search.modulusMaxima(flipud(w(max(1,pa-round(prePeakWindow*(fs))):pa-1,2)),2,umbral*maxSlope,sign(w(pa,2)));
+    ppp = search.modulusMaxima(w(pp+1:fix(min(pp+round(postPeakWindow*(fs)),size(w,1))),2),2,umbral*maxSlope,sign(w(pp,2)));
 
 
     if ~isempty(paa)
@@ -196,10 +197,10 @@ for i = 1:length(blockQrs)
     % The sign of the flanking slopes determines the polarity of the main wave.
 
     if ~isempty(apa) && ~isempty(app) && apa > 0 && app < 0
-        ind = zeroCrossing(flipud(w(max(1,pa-round(preCrossingWindow*(fs))):pa-1,1)));
+        ind = search.zeroCrossing(flipud(w(max(1,pa-round(preCrossingWindow*(fs))):pa-1,1)));
         za = pa -ind;   % previous zero
         if ~isempty(za)
-            paux= modulusMaxima(flipud(w(max(1,za-round(peakBeforeCrossingWindow*(fs))):za,2)),2,0,-1);
+            paux= search.modulusMaxima(flipud(w(max(1,za-round(peakBeforeCrossingWindow*(fs))):za,2)),2,0,-1);
             if paux
                 pantza = za - paux(1)+1;
             else
@@ -208,7 +209,7 @@ for i = 1:length(blockQrs)
             apantza = w(pantza,2);
 
             % For a notched slope, use the outer peak and the larger magnitude.
-            paux =modulusMaxima(flipud(w(max(1,pantza-round(preNotchWindow*(fs))):pantza-1,2)),2,umbral2a*maxSlope,sign(w(pantza,2)));
+            paux =search.modulusMaxima(flipud(w(max(1,pantza-round(preNotchWindow*(fs))):pantza-1,2)),2,umbral2a*maxSlope,sign(w(pantza,2)));
             if ~isempty(paux)
                 paux = pantza -paux(end);
                 pantza = paux;
@@ -222,11 +223,11 @@ for i = 1:length(blockQrs)
             if ~isempty(za)   % If we are interested in the zero crossing "za"
                 % Search for the zero crossign before "za", called "zaa"
 
-                ind = zeroCrossing(flipud(w(max(1,pantza-round(secondPreCrossingWindow*(fs))):pantza-1,1)));
+                ind = search.zeroCrossing(flipud(w(max(1,pantza-round(secondPreCrossingWindow*(fs))):pantza-1,1)));
                 zaa = pantza-ind;
 
                 if ~isempty(zaa)
-                    paux= modulusMaxima(flipud(w(max(1,zaa-round(peakBeforeSecondCrossingWindow*(fs))):zaa,2)),2,0,+1);   % Search positive peak before "zaa"
+                    paux= search.modulusMaxima(flipud(w(max(1,zaa-round(peakBeforeSecondCrossingWindow*(fs))):zaa,2)),2,0,+1);   % Search positive peak before "zaa"
                     if paux
                         pantzaa = zaa - paux(1)+1;
                     else
@@ -241,10 +242,10 @@ for i = 1:length(blockQrs)
         end
 
         % Repeat the search after the main wave for later QRS deflections.
-        ind = zeroCrossing(w(pp+1:min(size(w,1),pp+round(postCrossingWindow*(fs))),1));
+        ind = search.zeroCrossing(w(pp+1:min(size(w,1),pp+round(postCrossingWindow*(fs))),1));
         zp = pp + ind;
         if ~isempty(zp)
-            paux= modulusMaxima(w(zp:min(size(w,1),zp+round(peakAfterCrossingWindow*(fs))),2),2,0,+1);
+            paux= search.modulusMaxima(w(zp:min(size(w,1),zp+round(peakAfterCrossingWindow*(fs))),2),2,0,+1);
             if paux
                 ppostzp = zp + paux(1)-1;
             else
@@ -255,7 +256,7 @@ for i = 1:length(blockQrs)
             %  Protection against waves with cracks
             %  If there is another peak of the same sign as ppostzp just after it, take it as the position of
             %  the peak, and as amplitude, the maximum of the two.
-            paux =modulusMaxima(w(ppostzp+1:min(size(w,1),ppostzp+round(postNotchWindow*(fs))),2),2,umbral2p*maxSlope,sign(w(ppostzp,2)));
+            paux =search.modulusMaxima(w(ppostzp+1:min(size(w,1),ppostzp+round(postNotchWindow*(fs))),2),2,umbral2p*maxSlope,sign(w(ppostzp,2)));
             if ~isempty(paux)
                 paux = ppostzp + paux(end);
                 ppostzp = paux;
@@ -266,10 +267,10 @@ for i = 1:length(blockQrs)
                 zp=[];   % forget it and zp
             end
             if ~isempty(zp)
-                ind = zeroCrossing(w(ppostzp+1:min(size(w,1),ppostzp+round(secondPostCrossingWindow*(fs))),1));
+                ind = search.zeroCrossing(w(ppostzp+1:min(size(w,1),ppostzp+round(secondPostCrossingWindow*(fs))),1));
                 zpp = ppostzp + ind;
                 if ~isempty(zpp)   % and next peak after zero crossing
-                    paux= modulusMaxima(w(zpp:min(size(w,1),zpp+round(peakAfterSecondCrossingWindow*(fs))),2),2,0,-1);
+                    paux= search.modulusMaxima(w(zpp:min(size(w,1),zpp+round(peakAfterSecondCrossingWindow*(fs))),2),2,0,-1);
                     if paux
                         ppostzpp = zpp + paux(1)-1;
                     else
@@ -352,10 +353,10 @@ for i = 1:length(blockQrs)
         % We begin again in case the qrs peak is negative: the process is similar
     else   % Negative QRS: Qrs qrS QS
 
-        ind = zeroCrossing(flipud(w(max(1,pa-round(preCrossingWindow*(fs))):pa-1,1)));
+        ind = search.zeroCrossing(flipud(w(max(1,pa-round(preCrossingWindow*(fs))):pa-1,1)));
         za = pa -ind;   % previous zero. za: zero anterior
         if ~isempty(za)
-            paux= modulusMaxima(flipud(w(max(1,za-round(peakBeforeCrossingWindow*(fs))):za,2)),2,0,+1);
+            paux= search.modulusMaxima(flipud(w(max(1,za-round(peakBeforeCrossingWindow*(fs))):za,2)),2,0,+1);
             if paux
                 pantza = za - paux(1)+1;
             else
@@ -365,7 +366,7 @@ for i = 1:length(blockQrs)
 
             %  Protection against waves with cracks
             % 0.05 why, when it was changed?
-            paux =modulusMaxima(flipud(w(max(1,pantza-round(preNotchWindow*(fs))):pantza-1,2)),2,umbral2a*maxSlope,sign(w(pantza,2)));
+            paux =search.modulusMaxima(flipud(w(max(1,pantza-round(preNotchWindow*(fs))):pantza-1,2)),2,umbral2a*maxSlope,sign(w(pantza,2)));
             if ~isempty(paux)
                 paux = pantza -paux(end);
                 pantza = paux;
@@ -377,10 +378,10 @@ for i = 1:length(blockQrs)
             end
             if ~isempty(za)
 
-                ind = zeroCrossing(flipud(w(max(1,pantza-round(secondPreCrossingWindow*(fs))):pantza-1,1)));
+                ind = search.zeroCrossing(flipud(w(max(1,pantza-round(secondPreCrossingWindow*(fs))):pantza-1,1)));
                 zaa = pantza-ind;
                 if ~isempty(zaa)
-                    paux= modulusMaxima(flipud(w(max(1,zaa-round(peakBeforeSecondCrossingWindow*(fs))):zaa,2)),2,0,-1);
+                    paux= search.modulusMaxima(flipud(w(max(1,zaa-round(peakBeforeSecondCrossingWindow*(fs))):zaa,2)),2,0,-1);
                     if paux
                         pantzaa = zaa - paux(1)+1;
                     else
@@ -395,13 +396,13 @@ for i = 1:length(blockQrs)
             end
         end
 
-        ind = zeroCrossing(w(pp+1:min(size(w,1),pp+round(postCrossingWindow*(fs))),2));
+        ind = search.zeroCrossing(w(pp+1:min(size(w,1),pp+round(postCrossingWindow*(fs))),2));
         if ~isempty(pp) && ~isempty(ind)
         zp = pp + ind;
         end
 
         if ~isempty(zp)
-            paux= modulusMaxima(w(zp:min(size(w,1),zp+round(peakAfterCrossingWindow*(fs))),2),2,0,-1);
+            paux= search.modulusMaxima(w(zp:min(size(w,1),zp+round(peakAfterCrossingWindow*(fs))),2),2,0,-1);
             if paux
                 ppostzp = zp + paux(1)-1;
             else
@@ -410,7 +411,7 @@ for i = 1:length(blockQrs)
             appostzp = w(ppostzp,2);
 
             %  Protection against waves with cracks
-            paux =modulusMaxima(w(ppostzp+1:min(size(w,1),ppostzp+round(postNotchWindow*(fs))),2),2,umbral2p*maxSlope,sign(w(ppostzp,2)));   % note: this search is not limited to the current beat
+            paux =search.modulusMaxima(w(ppostzp+1:min(size(w,1),ppostzp+round(postNotchWindow*(fs))),2),2,umbral2p*maxSlope,sign(w(ppostzp,2)));   % note: this search is not limited to the current beat
             if ~isempty(paux)
                 paux = ppostzp + paux(end);
                 ppostzp = paux;
@@ -421,10 +422,10 @@ for i = 1:length(blockQrs)
                 zp=[];
             end
             if ~isempty(zp)
-                ind = zeroCrossing(w(ppostzp+1:min(size(w,1),ppostzp+round(secondPostCrossingWindow*(fs))),2));
+                ind = search.zeroCrossing(w(ppostzp+1:min(size(w,1),ppostzp+round(secondPostCrossingWindow*(fs))),2));
                 zpp = ppostzp + ind;
                 if ~isempty(zpp)
-                    paux= modulusMaxima(w(zpp:min(size(w,1),zpp+round(peakAfterSecondCrossingWindow*(fs))),2),2,0,+1);
+                    paux= search.modulusMaxima(w(zpp:min(size(w,1),zpp+round(peakAfterSecondCrossingWindow*(fs))),2),2,0,+1);
                     if paux
                         ppostzpp = zpp + paux(1)-1;
                     else
@@ -541,7 +542,7 @@ for i = 1:length(blockQrs)
     % Application of derivative criteria: onset of QRS
 
     % Search onset by means of a threshold in the wavelet related to the amplitude of the wavelet at the peak
-     qrson = waveBoundary('onset', piconset, w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Konset);
+     qrson = search.waveBoundary('onset', piconset, w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Konset);
 
     % Protection of onsets too far from qrs
     % If qrs onset more than 120 ms before R wave, there is no Q wave.
@@ -556,7 +557,7 @@ for i = 1:length(blockQrs)
                 piconset = pantzaa;
             end
             % New search
-            qrson = waveBoundary('onset', piconset, w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Kron);
+            qrson = search.waveBoundary('onset', piconset, w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Kron);
             Q = [];
         end
     end
@@ -584,14 +585,14 @@ for i = 1:length(blockQrs)
             elseif (firstwave == zaa)
                 piconset = pantzaa;
             end
-            qrson = waveBoundary('onset', piconset, w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Ks);
+            qrson = search.waveBoundary('onset', piconset, w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Ks);
 
         end
     end
 
     % Application of derivative criteria: offset of QRS
 
-    qrsoff = waveBoundary('offset', picoffset, w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Koffset);
+    qrsoff = search.waveBoundary('offset', picoffset, w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Koffset);
 
     % Protection of offsets too far from qrs
     % If Rprima offset more than 120 ms after S wave, there is no Rprima wave.
@@ -605,7 +606,7 @@ for i = 1:length(blockQrs)
             elseif (lastwave == zpp)
                 picoffset = ppostzpp;
             end
-            qrsoff = waveBoundary('offset', picoffset, w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Koffset);
+            qrsoff = search.waveBoundary('offset', picoffset, w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Koffset);
             Rprima = [];
         end
     end
@@ -620,7 +621,7 @@ for i = 1:length(blockQrs)
             elseif (lastwave == zpp)
                 picoffset = ppostzpp;
             end
-            qrsoff = waveBoundary('offset', picoffset, w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Kroff);
+            qrsoff = search.waveBoundary('offset', picoffset, w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Kroff);
             S = [];
         end
     end

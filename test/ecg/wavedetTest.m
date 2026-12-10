@@ -1,7 +1,7 @@
 classdef wavedetTest < matlab.unittest.TestCase
     properties (TestParameter)
         caseId = getBiosiglibConformanceCaseIds('ecg.wavedet')
-        designedBankFs = {256, 300, 1080}
+        adaptedBankFs = {180, 256, 300, 1080}
     end
 
     methods (TestClassSetup)
@@ -36,12 +36,12 @@ classdef wavedetTest < matlab.unittest.TestCase
             tc.verifySize(qrs, [0 1]);
         end
 
-        function testDesignedBankSampleAlignment(tc, designedBankFs)
+        function testAdaptedBankSampleAlignment(tc, adaptedBankFs)
             % An impulse at two seconds centers every differentiating
-            % wavelet on that sample, for both saved and generated banks.
-            ecg = zeros(4*designedBankFs + 1, 1);
-            ecg(2*designedBankFs + 1) = 1;
-            [r, qrs, wavelets] = wavedet(ecg, designedBankFs);
+            % wavelet on that sample, across sampling frequencies.
+            ecg = zeros(4*adaptedBankFs + 1, 1);
+            ecg(2*adaptedBankFs + 1) = 1;
+            [r, qrs, wavelets] = wavedet(ecg, adaptedBankFs);
             tc.verifyEqual(r, 2);
             tc.verifyEqual(qrs, 2);
             coefficients = wavelets.blocks(1).coefficients;
@@ -49,32 +49,29 @@ classdef wavedetTest < matlab.unittest.TestCase
             tc.verifyEqual(coefficients, -flipud(coefficients), 'AbsTol', 1e-12);
         end
 
-        function testDesignedBankIsolation(tc, designedBankFs)
-            ecg = zeros(4*designedBankFs + 1, 1);
-            ecg(2*designedBankFs + 1) = 1;
-            [~, ~, first] = wavedet(ecg, designedBankFs);
-            [~, ~, second] = wavedet(-ecg, designedBankFs);
+        function testAdaptedBankIsolation(tc, adaptedBankFs)
+            ecg = zeros(4*adaptedBankFs + 1, 1);
+            ecg(2*adaptedBankFs + 1) = 1;
+            [~, ~, first] = wavedet(ecg, adaptedBankFs);
+            [~, ~, second] = wavedet(-ecg, adaptedBankFs);
             tc.verifyEqual(second.blocks(1).coefficients, -first.blocks(1).coefficients);
 
             % Modifying a returned filter must not affect another recording.
-            for stage = 1:2
-                numerator = first.filters.scaleFilters(1).Stage(stage).Numerator;
-                first.filters.scaleFilters(1).Stage(stage).Numerator = 2*numerator;
-                tc.verifyEqual(second.filters.scaleFilters(1).Stage(stage).Numerator, numerator);
-            end
-            [~, ~, repeated] = wavedet(ecg, designedBankFs);
+            kernel = first.filters.coefficients{1};
+            first.filters.coefficients{1} = 2*kernel;
+            tc.verifyEqual(second.filters.coefficients{1}, kernel);
+            [~, ~, repeated] = wavedet(ecg, adaptedBankFs);
             tc.verifyEqual(repeated.blocks, first.blocks);
         end
 
-        function testDesignedBankExcerptEdges(tc)
+        function testAdaptedBankExcerptEdges(tc)
             data = loadBiosiglibFixtureTable('ecg.medicom_mtd.ecg_respiration', ...
                 'signal_table', 'ecg');
             fs = 256;
             ecg = data.ecg(1:3*fs);
             [~, ~, wavelets] = wavedet(ecg, fs);
             for k = 1:5
-                bank = wavelets.filters.scaleFilters(k);
-                kernel = conv(bank.Stage(1).Numerator, bank.Stage(2).Numerator);
+                kernel = wavelets.filters.coefficients{k};
                 padding = zeros((numel(kernel)-1)/2, 1);
                 % Direct convolution supplies exactly the rows with a full ECG window.
                 expected = [padding; conv(ecg, kernel(:), 'valid'); padding];

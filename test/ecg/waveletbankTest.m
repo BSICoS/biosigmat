@@ -1,6 +1,6 @@
-classdef wavedetfiltersTest < matlab.unittest.TestCase
+classdef waveletbankTest < matlab.unittest.TestCase
     properties (TestParameter)
-        caseId = getBiosiglibConformanceCaseIds('ecg.wavedetfilters')
+        caseId = getBiosiglibConformanceCaseIds('ecg.waveletbank')
         samplingFrequency = {128, 250, 256, 300}
     end
 
@@ -15,7 +15,7 @@ classdef wavedetfiltersTest < matlab.unittest.TestCase
         function testConformance(tc, caseId)
             c = loadBiosiglibConformanceCase(caseId);
             fs = loadBiosiglibConformanceInput(c, 'sampling_frequency');
-            bank = wavedetfilters(fs);
+            bank = waveletbank(fs);
             outputs = struct('bank_sampling_frequency', bank.fs, ...
                 'alignment_delays', bank.delays);
             for scale = 1:5
@@ -29,7 +29,7 @@ classdef wavedetfiltersTest < matlab.unittest.TestCase
             data = loadBiosiglibFixtureTable('ecg.medicom_mtd.ecg_respiration', ...
                 'signal_table', 'ecg');
             ecg = data.ecg(1:2048);
-            bank = wavedetfilters(fs);
+            bank = waveletbank(fs);
             for polarity = [1 -1]
                 signal = polarity * ecg;
                 [r, qrs, wavelets] = wavedet(signal, fs);
@@ -50,21 +50,36 @@ classdef wavedetfiltersTest < matlab.unittest.TestCase
             end
         end
 
+        function testFractionalSamplingFrequency(tc)
+            fs = 257.5;
+            reference = waveletbank(250);
+            bank = waveletbank(fs);
+            for scale = 1:5
+                kernel = bank.coefficients{scale};
+                tc.verifyEqual(kernel, -flipud(kernel));
+                lags = (-bank.delays(scale):bank.delays(scale)).';
+                original = reference.coefficients{scale};
+                referenceLags = (0:numel(original)-1).' - (numel(original)-1)/2;
+                tc.verifyEqual(sum(kernel.*lags)/fs, sum(original.*referenceLags)/250, ...
+                    'AbsTol', 1e-12);
+            end
+        end
+
         function testReturnedWaveletsOwnTheirFilters(tc)
             fs = 256;
             ecg = zeros(4*fs+1, 1);
             ecg(2*fs+1) = 1;
-            bank = wavedetfilters(fs);
+            bank = waveletbank(fs);
             [~, ~, wavelets] = wavedet(ecg, fs, 'FilterBank', bank);
-            numerator = bank.scaleFilters(1).Stage(1).Numerator;
-            wavelets.filters.scaleFilters(1).Stage(1).Numerator = 2*numerator;
-            tc.verifyEqual(bank.scaleFilters(1).Stage(1).Numerator, numerator);
+            kernel = bank.coefficients{1};
+            wavelets.filters.coefficients{1} = 2*kernel;
+            tc.verifyEqual(bank.coefficients{1}, kernel);
             [~, ~, repeated] = wavedet(ecg, fs, 'FilterBank', bank);
             tc.verifyEqual(repeated.blocks, wavelets.blocks);
         end
 
         function testWrongSamplingFrequency(tc)
-            bank = wavedetfilters(250);
+            bank = waveletbank(250);
             ecg = zeros(1024, 1);
             [~, qrs, wavelets] = wavedet(ecg, 256);
             invalid = 'wavedet:InvalidFilterBank';

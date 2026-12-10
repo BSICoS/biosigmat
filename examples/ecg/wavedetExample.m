@@ -60,7 +60,7 @@ end
 internalSeconds = toc;
 
 tic;
-bank = wavedetfilters(fs);  % Include this one-time cost in the batch time.
+bank = waveletbank(fs);  % Include this one-time cost in the batch time.
 for pass = 1:numPasses
     [rWithBank, qrsWithBank] = wavedet(ecg, fs, 'FilterBank', bank);
 end

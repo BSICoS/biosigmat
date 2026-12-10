@@ -75,11 +75,9 @@ classdef wavedelTest < matlab.unittest.TestCase
             marks(4) = NaN;
             f = wavedel(ecg, fs, marks, wavelets);
             tc.verifyEqual(f, wavedel(ecg.', fs, marks.'));
-            % Previously saved wavelets use the original MAT-file field name.
-            storedField = 'q_filters';
+            % Retained excerpts can be reused with the older bank metadata.
             oldWavelets = wavelets;
-            oldWavelets.filters.(storedField) = wavelets.filters.scaleFilters;
-            oldWavelets.filters = rmfield(oldWavelets.filters, 'scaleFilters');
+            oldWavelets.filters = struct('q_filters', {wavelets.filters.coefficients});
             tc.verifyEqual(wavedel(ecg, fs, marks, oldWavelets), f);
             tc.verifyError(@() wavedel(-ecg, fs, marks, wavelets), 'wavedel:WaveletMismatch');
         end

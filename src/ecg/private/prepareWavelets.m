@@ -9,17 +9,12 @@ function [wavelets, p] = prepareWavelets(ecg, fs, retain, wavelets, bank)
 p = waveletDefaults(fs);
 p.freq = fs;
 if ~isempty(wavelets)
-    % Older wavelet caches store the designed bank under the MAT-file field name.
-    storedField = 'q_filters';
-    if ~isfield(wavelets.filters, 'scaleFilters') && isfield(wavelets.filters, storedField)
-        wavelets.filters.scaleFilters = wavelets.filters.(storedField);
-        wavelets.filters = rmfield(wavelets.filters, storedField);
-    end
     return;
 end
 
-if isempty(bank)
-    bank = wavedetfilters(fs);
+% An older bank may have the same fs but different coefficients.
+if isempty(bank) || isfield(bank, 'design')
+    bank = waveletbank(fs);
 end
 step = round(p.blockLength) + 1 - bank.begoverlap - bank.endoverlap;
 if step < 1
@@ -35,7 +30,7 @@ stop = 0;
 while stop < numel(ecg)
     stop = min(round(start + p.blockLength - 1), numel(ecg));
     start = round(start);
-    if bank.design == 0
+    if fs == 250
         first = start + bank.lengths(5) - 1;
         last = stop - bank.delays(5);
     else

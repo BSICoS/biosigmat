@@ -22,7 +22,7 @@ function fiducials = wavedel(ecg, fs, beatTimes, varargin)
 %   returned by WAVEDET on the same ECG and sampling frequency.
 %
 %   FIDUCIALS = WAVEDEL(..., 'FilterBank', BANK) uses filters prepared by
-%   WAVEDETFILTERS(FS) to transform this ECG. With no bank the filters are
+%   WAVELETBANK(FS) to transform this ECG. With no bank the filters are
 %   prepared internally. If WAVELETS are also supplied, their transform is
 %   reused and the filter bank must still match FS.
 %
@@ -35,11 +35,11 @@ function fiducials = wavedel(ecg, fs, beatTimes, varargin)
 %     fiducials = wavedel(ecg, fs, qrsTimes, wavelets);
 %     qt = fiducials.tWaveOffsetTimes - fiducials.qrsOnsetTimes;
 %
-%     bank = wavedetfilters(fs);
+%     bank = waveletbank(fs);
 %     externalMarks = pantompkins(ecg, fs);
 %     fiducials = wavedel(ecg, fs, externalMarks, 'FilterBank', bank);
 %
-%   See also WAVEDET, WAVEDETFILTERS, PANTOMPKINS
+%   See also WAVEDET, WAVELETBANK, PANTOMPKINS
 
 
 narginchk(3, 8);

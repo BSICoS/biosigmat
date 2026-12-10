@@ -15,18 +15,18 @@ function [rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs, varargin)
 %   Otherwise the detector releases each excerpt after processing it.
 %
 %   WAVEDET(..., 'FilterBank', BANK) uses filters prepared by
-%   WAVEDETFILTERS(FS). Omit this option to prepare the filters internally.
+%   WAVELETBANK(FS). Omit this option to prepare the filters internally.
 %   The same bank can be used on other ECG recordings sampled at FS.
 %
 %   Example:
 %     [rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs);
 %     fiducials = wavedel(ecg, fs, qrsTimes, wavelets);
 %
-%     bank = wavedetfilters(fs);
+%     bank = waveletbank(fs);
 %     r1 = wavedet(ecg1, fs, 'FilterBank', bank);
 %     r2 = wavedet(ecg2, fs, 'FilterBank', bank);
 %
-%   See also WAVEDETFILTERS, WAVEDEL, PANTOMPKINS
+%   See also WAVELETBANK, WAVEDEL, PANTOMPKINS
 
 
 narginchk(2, 4);
@@ -88,13 +88,6 @@ rSamples = position.R(keep);
 qrsSamples = position.qrs(keep);
 rWaveTimes = (rSamples(:) - 1) / fs;
 qrsTimes = (qrsSamples(:) - 1) / fs;
-
-% Give the returned transform its own mutable MATLAB filter objects.
-if nargout >= 3 && ~isempty(parser.Results.FilterBank) && wavelets.filters.design == 1
-    for scale = 1:numel(wavelets.filters.scaleFilters)
-        wavelets.filters.scaleFilters(scale) = copy(wavelets.filters.scaleFilters(scale));
-    end
-end
 end
 
 

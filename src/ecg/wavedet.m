@@ -60,6 +60,9 @@ for k = 1:numel(wavelets.blocks)
     % Detect QRS complexes using the thresholds of this excerpt.
     threshold = 0.5 * sqrt(mean(w.^2, 1, 'omitnan'));
     threshold(4) = 2 * threshold(4);
+    % Keep the excerpt RMS above and exclude padding from peak searches.
+    [support, w] = waveletSupport(wavelets.filters, block, w);
+    p.waveletSupport = support - block.first + 1;
     [position, lastQrs, beatRange, numBeats, blockQrs, p] = ...
         detectQrsBlock(position, firstNewSample, samples, w, threshold(:), ...
         lastQrs, numBeats, lastAnnotation, p);
@@ -609,6 +612,9 @@ if lineCount > 1
         first = peaks(left);
         last = min(first + crossingWindow, numel(detail));
         crossing = search.zeroCrossing(detail(first:last));
+        if isempty(crossing)
+            continue;
+        end
         samplesByLine{k} = crossing + first - 1;
         amplitudeByLine{k} = abs(detail(first) - detail(peaks(left+1)));
     end

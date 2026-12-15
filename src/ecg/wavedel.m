@@ -15,7 +15,8 @@ function fiducials = wavedel(ecg, fs, beatTimes, varargin)
 %       sWaveTimes, rPrimeWaveTimes, qrsOffsetTimes
 %     tWaveOnsetTimes, tWaveTimes,          T onset, peak, second peak and end
 %       tPrimeWaveTimes, tWaveOffsetTimes
-%   Missing fiducials are NaN. A finite QRS mark can still yield P, QRS
+%   A boundary beyond the wavelet filter support is NaN. Other measurable
+%   fiducials are retained. A finite QRS mark can still yield P, QRS
 %   boundaries and T when no R is identifiable.
 %
 %   FIDUCIALS = WAVEDEL(ECG, FS, BEATTIMES, WAVELETS) reuses the wavelets
@@ -170,13 +171,15 @@ for k = activeBlocks
     numBeats = beatRange(2);
     position.qrs(beatRange(1):beatRange(2)) = marks(indices);
     processed(beatRange(1):beatRange(2)) = indices;
-    w = block.coefficients;
+    % Search supported coefficients while retaining the original amplitude reference.
+    [support, w] = waveletSupport(wavelets.filters, block, block.coefficients);
+    p.waveletSupport = support - block.first + 1;
 
     [position, lastBeat, lastAnnotation] = delineateQrs(samples, blockQrs, ...
         position, w, beatRange, p, lastAnnotation, annotationType);
 
     % Delineate T before P so a preceding T can limit the P search.
-    position = delineateTWaves(samples, blockQrs, position, w, beatRange, p);
+    position = delineateTWaves(samples, blockQrs, position, w, block.coefficients, beatRange, p);
     position.QRSon(position.R <= position.QRSon + 1) = NaN;
     position.QRSoff(position.QRSoff >= position.Ton - 1) = NaN;
     position.QRSoff(position.QRSoff >= position.T - 1) = NaN;
@@ -189,7 +192,7 @@ for k = activeBlocks
     position.QRSoff(previous(position.QRSoff(previous) >= position.R(following))) = NaN;
     position.QRSoff(previous(position.QRSoff(previous) >= position.qrs(following))) = NaN;
     position.Toff(previous(position.Toff(previous) >= position.qrs(following))) = NaN;
-    position = delineatePWaves(samples, blockQrs, position, w, beatRange, lastAnnotation, p);
+    position = delineatePWaves(samples, blockQrs, position, w, block.coefficients, beatRange, lastAnnotation, p);
 
     if lastBeat > 0
         % Keep the last available annotation for the next excerpt.
@@ -250,9 +253,9 @@ for k = 1:numel(blocks)
         rightPadding = numel(wavelets.ecg) - block.last;
     end
     offset = block.first - 1 - leftPadding;
-    coefficients = block.coefficients;
+    [~, coefficients] = waveletSupport(wavelets.filters, block, block.coefficients);
     if leftPadding > 0 || rightPadding > 0
-        coefficients = [nan(leftPadding,5); block.coefficients; nan(rightPadding,5)];
+        coefficients = [nan(leftPadding,5); coefficients; nan(rightPadding,5)];
     end
     rows = firstRow:lastRow;
     refined(rows) = refineQrs(marks(rows) - offset, coefficients, wavelets.fs, p) + offset;
@@ -349,10 +352,10 @@ end
 
 
 %% DELINEATETWAVES
-function position = delineateTWaves(recordSamples, blockQrs, position, w, beatRange, p)
+function position = delineateTWaves(recordSamples, blockQrs, position, w, referenceWavelets, beatRange, p)
 % DELINEATETWAVES Delineate the T waves of one excerpt.
 %
-%   POSITION = DELINEATETWAVES(RECORDSAMPLES, BLOCKQRS, POSITION, W, BEATRANGE, P)
+%   POSITION = DELINEATETWAVES(RECORDSAMPLES, BLOCKQRS, POSITION, W, REFERENCEWAVELETS, BEATRANGE, P)
 %   adds T peaks and boundaries in recording samples to POSITION.
 %
 %   For each beat (Martinez et al. 2004, sec. II-D, step 3):
@@ -468,9 +471,9 @@ for i = 1:length(blockQrs)   % For each beat
     [maxpos, minpos, absmax, absmin] = windowExtrema(w, windowStart, windowEnd, scale);
 
     if i<length(blockQrs)
-        referenceAmplitude = sqrt(mean(w(blockQrs(i):blockQrs(i+1),scale).^2));
+        referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):blockQrs(i+1),scale).^2));
     else
-        referenceAmplitude = sqrt(mean(w(blockQrs(i):end,scale).^2));
+        referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):end,scale).^2));
     end
 
     hasTWave = ((absmax>tDetectionFraction*referenceAmplitude)|(absmin>tDetectionFraction*referenceAmplitude));
@@ -696,11 +699,11 @@ for i = 1:length(blockQrs)   % For each beat
 
         if ~isempty(onsetSlope)
             windowSamples = max(windowStart,onsetSlope-tBoundaryWindow*fs):onsetSlope;
-            Ton = search.waveBoundary('onset', onsetSlope, w(round(windowSamples),scale), Kton);
+            Ton = search.waveBoundary('onset', onsetSlope, w(round(windowSamples),scale), Kton, p.waveletSupport(:, scale));
         end
         if ~isempty(offsetSlope)
             windowSamples = offsetSlope:min(size(w,1),offsetSlope+tBoundaryWindow*fs);
-            Toff = search.waveBoundary('offset', offsetSlope, w(windowSamples,scale), Ktoff);
+            Toff = search.waveBoundary('offset', offsetSlope, w(windowSamples,scale), Ktoff, p.waveletSupport(:, scale));
             if (Toff > windowEnd)
                 Toff = windowEnd;
             end
@@ -710,9 +713,9 @@ for i = 1:length(blockQrs)   % For each beat
 
         [maxpos, minpos, absmax, absmin] = windowExtrema(w, windowStart, windowEnd, scale2);
         if i<length(blockQrs)
-            referenceAmplitude = sqrt(mean(w(blockQrs(i):blockQrs(i+1),scale2).^2));
+            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):blockQrs(i+1),scale2).^2));
         else
-            referenceAmplitude = sqrt(mean(w(blockQrs(i):end,scale2).^2));
+            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):end,scale2).^2));
         end
         hasFallbackTWave = ((absmax>tDetectionFraction*referenceAmplitude)|(absmin>tDetectionFraction*referenceAmplitude));
 
@@ -976,12 +979,12 @@ search = waveletSearch();
     % T wave onset and end
     if ~isempty(onsetSlope)
         windowSamples = max(windowStart,onsetSlope-tBoundaryWindow*fs):onsetSlope;
-        Ton = search.waveBoundary('onset', onsetSlope, w(round(windowSamples),scale2), Kton);
+        Ton = search.waveBoundary('onset', onsetSlope, w(round(windowSamples),scale2), Kton, p.waveletSupport(:, scale2));
     end
 
     if ~isempty(offsetSlope)
         windowSamples = offsetSlope:min(size(w,1),offsetSlope+tBoundaryWindow*fs);
-        Toff = search.waveBoundary('offset', offsetSlope, w(windowSamples,scale2), Ktoff);
+        Toff = search.waveBoundary('offset', offsetSlope, w(windowSamples,scale2), Ktoff, p.waveletSupport(:, scale2));
         if (Toff > windowEnd)
             Toff = windowEnd;
         end
@@ -990,10 +993,10 @@ end
 
 
 %% DELINEATEPWAVES
-function position = delineatePWaves(recordSamples, blockQrs, position, w, beatRange, lastAnnotation, p)
+function position = delineatePWaves(recordSamples, blockQrs, position, w, referenceWavelets, beatRange, lastAnnotation, p)
 % DELINEATEPWAVES Delineate the P waves of one excerpt.
 %
-%   POSITION = DELINEATEPWAVES(RECORDSAMPLES, BLOCKQRS, POSITION, W, BEATRANGE,
+%   POSITION = DELINEATEPWAVES(RECORDSAMPLES, BLOCKQRS, POSITION, W, REFERENCEWAVELETS, BEATRANGE,
 %   LASTANNOTATION, P) adds P peaks and boundaries in recording samples.
 %
 %   For each beat (Martinez et al. 2004, sec. II-D, step 4, R. Almeida):
@@ -1069,10 +1072,10 @@ if ~isempty(beatRange)
         % Search scale 4 first, then scale 5 if its extrema do not qualify.
         if windowEnd-windowStart>=p.minPWindow*fs
             n=4;   % We work at scale 4 first
-            [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks(w, windowStart, windowEnd, n, beatRange, blockQrs, i, pDetectionFraction, fs);
+            [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks(w, referenceWavelets, windowStart, windowEnd, n, beatRange, blockQrs, i, pDetectionFraction, fs);
             if ~hasPWave   % look in the scale 5
                 n=5;
-                [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks(w, windowStart, windowEnd, n, beatRange, blockQrs, i, pDetectionFraction, fs);
+                [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks(w, referenceWavelets, windowStart, windowEnd, n, beatRange, blockQrs, i, pDetectionFraction, fs);
             end
         else
             hasPWave=0;
@@ -1157,11 +1160,11 @@ if ~isempty(beatRange)
             % P wave onset and offset detection
             if ~isempty(onsetSlope)
                 windowSamples = max(windowStart,onsetSlope-p.pBoundaryWindow*fs):onsetSlope;
-                Pon = search.waveBoundary('onset', onsetSlope, w(round(windowSamples),n), Kpon);
+                Pon = search.waveBoundary('onset', onsetSlope, w(round(windowSamples),n), Kpon, p.waveletSupport(:, n));
             end
             if ~isempty(offsetSlope)
                 windowSamples = offsetSlope:min(offsetSlope+p.pBoundaryWindow*fs,windowEnd);
-                Poff = search.waveBoundary('offset', offsetSlope, w(windowSamples,n), Kpoff);
+                Poff = search.waveBoundary('offset', offsetSlope, w(windowSamples,n), Kpoff, p.waveletSupport(:, n));
             end
             if isempty(P) || isempty(Pon) || isempty(Poff)
                 Pon=[];Poff=[];P=[];   % A P wave needs its peak and both boundaries.
@@ -1199,10 +1202,10 @@ end
 
 %% FINDPWAVEPEAKS
 function [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks( ...
-    w, windowStart, windowEnd, n, beatRange, blockQrs, i, pDetectionFraction, fs)
+    w, referenceWavelets, windowStart, windowEnd, n, beatRange, blockQrs, i, pDetectionFraction, fs)
 % FINDPWAVEPEAKS Main extremes of a P wave at scale 2^n.
 %
-%   FINDPWAVEPEAKS(W, WINDOWSTART, WINDOWEND, N, BEATRANGE, BLOCKQRS, I,
+%   FINDPWAVEPEAKS(W, REFERENCEWAVELETS, WINDOWSTART, WINDOWEND, N, BEATRANGE, BLOCKQRS, I,
 %   PDETECTIONFRACTION, FS) finds the largest positive and negative extrema of
 %   W(:,n) in [windowStart, windowEnd] (or the window ends if there are none), and
 %   whether they form a P wave. The extrema must be less than 0.11 s apart
@@ -1213,15 +1216,15 @@ function [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks( ...
     % uses the absolute mean of the available samples.
     if  beatRange(1)~=beatRange(2) || length(beatRange)~=2 || (isscalar(blockQrs) && beatRange(i)~=1)
         if i~=1
-            referenceAmplitude = sqrt(mean(w(blockQrs(i-1):blockQrs(i),n).^2));
+            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i-1):blockQrs(i),n).^2));
         else   % Other ones
-            referenceAmplitude = sqrt(mean(w(1:blockQrs(i),n)).^2);
+            referenceAmplitude = sqrt(mean(referenceWavelets(1:blockQrs(i),n)).^2);
         end
     else
         if beatRange(i)~=1
-            referenceAmplitude = sqrt(mean(w(blockQrs(1):blockQrs(2),n).^2));
+            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(1):blockQrs(2),n).^2));
         else   % Other ones
-            referenceAmplitude = sqrt(mean(w(1:blockQrs(1),n)).^2);
+            referenceAmplitude = sqrt(mean(referenceWavelets(1:blockQrs(1),n)).^2);
         end
     end
 
@@ -1251,19 +1254,18 @@ maxPos = positive(index);
 [minValue, index] = min(w(negative, scale));
 minPos = negative(index);
 
+ends = [windowStart, windowEnd];
 if isempty(maxPos)
-    if w(windowStart, scale) >= w(windowEnd, scale) && w(windowStart, scale) > 0
-        maxPos = windowStart;
-    elseif w(windowEnd, scale) >= w(windowStart, scale) && w(windowEnd, scale) > 0
-        maxPos = windowEnd;
+    [maxValue, index] = max(w(ends, scale));
+    if maxValue > 0
+        maxPos = ends(index);
     end
     maxValue = w(maxPos, scale);
 end
 if isempty(minPos)
-    if w(windowStart, scale) <= w(windowEnd, scale) && w(windowStart, scale) < 0
-        minPos = windowStart;
-    elseif w(windowEnd, scale) <= w(windowStart, scale) && w(windowEnd, scale) < 0
-        minPos = windowEnd;
+    [minValue, index] = min(w(ends, scale));
+    if minValue < 0
+        minPos = ends(index);
     end
     minValue = w(minPos, scale);
 end

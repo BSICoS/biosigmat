@@ -121,9 +121,10 @@ Kroff=p.Kroff;
 Kq=p.Kq;
 Ks=p.Ks;
 % Keep fiducials in excerpt samples until all beats have been delineated.
-pos = struct();
-
-onsetPeaks = nan(1, numel(blockQrs));
+missing = nan(1, numel(blockQrs));
+pos = struct('QRSon', missing, 'Q', missing, 'R', missing, 'Rprima', missing, ...
+    'S', missing, 'QRSoff', missing);
+onsetPeaks = missing;
 for i = 1:length(blockQrs)
     qrs = blockQrs(i);
     Q=[]; S=[]; Rprima=[]; zaa=[]; zp=[]; zpp=[];
@@ -134,6 +135,13 @@ for i = 1:length(blockQrs)
     % pa and pp are scale-2 slope peaks before and after the main QRS mark.
     pa = search.adjacentExtremum('before', w(max(qrs-round(qrsHalfWindow*(fs)),1):qrs,2),qrs);
     pp = search.adjacentExtremum('after', w(qrs:min(size(w,1),qrs+round(qrsHalfWindow*(fs))),2),qrs);
+    % Padding cannot establish the pair of slopes that labels QRS deflections.
+    support = p.waveletSupport(:, 2);
+    if qrs < support(1) || qrs > support(2) || ...
+            (isempty(pa) && qrs-round(qrsHalfWindow*fs) < support(1)) || ...
+            (isempty(pp) && qrs+round(qrsHalfWindow*fs) > support(2))
+        continue;
+    end
     apa = w(pa,2);   % Amplitudes of pa and pp at scale 2
     app = w(pp,2);
 
@@ -542,12 +550,13 @@ for i = 1:length(blockQrs)
     % Application of derivative criteria: onset of QRS
 
     % Search onset by means of a threshold in the wavelet related to the amplitude of the wavelet at the peak
-     qrson = search.waveBoundary('onset', piconset, w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Konset);
+    [qrson, onsetLimit] = search.waveBoundary('onset', piconset, ...
+        w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Konset, p.waveletSupport(:, 2));
 
     % Protection of onsets too far from qrs
     % If qrs onset more than 120 ms before R wave, there is no Q wave.
     if ~isempty(Q) && ~isempty(firstwave) && firstwave == Q && Q ~= qrs
-        if ((qrs-qrson)>=firstwaverestriction*(fs))||(Q-qrson>=Qwaverestriction*(fs))
+        if ((qrs-onsetLimit)>=firstwaverestriction*(fs))||(Q-onsetLimit>=Qwaverestriction*(fs))
             firstwave = R;
             if (firstwave == qrs)
                 piconset=pa;
@@ -557,14 +566,15 @@ for i = 1:length(blockQrs)
                 piconset = pantzaa;
             end
             % New search
-            qrson = search.waveBoundary('onset', piconset, w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Kron);
+            [qrson, onsetLimit] = search.waveBoundary('onset', piconset, ...
+                w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Kron, p.waveletSupport(:, 2));
             Q = [];
         end
     end
 
     if ~isempty(R) && ~isempty(firstwave) && ~isempty(lastwave) && ...
             firstwave == R && lastwave ~= R && qrs ~= R
-        if ((qrs-qrson)>firstwaverestriction*(fs))||(R-qrson>=Rwaverestriction*(fs))   % 0.2 0.1
+        if ((qrs-onsetLimit)>firstwaverestriction*(fs))||(R-onsetLimit>=Rwaverestriction*(fs))   % 0.2 0.1
 
 
             %check qrs morphology
@@ -585,19 +595,21 @@ for i = 1:length(blockQrs)
             elseif (firstwave == zaa)
                 piconset = pantzaa;
             end
-            qrson = search.waveBoundary('onset', piconset, w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Ks);
+            qrson = search.waveBoundary('onset', piconset, ...
+                w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Ks, p.waveletSupport(:, 2));
 
         end
     end
 
     % Application of derivative criteria: offset of QRS
 
-    qrsoff = search.waveBoundary('offset', picoffset, w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Koffset);
+    [qrsoff, offsetLimit] = search.waveBoundary('offset', picoffset, ...
+        w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Koffset, p.waveletSupport(:, 2));
 
     % Protection of offsets too far from qrs
     % If Rprima offset more than 120 ms after S wave, there is no Rprima wave.
     if ~isempty(Rprima) && ~isempty(lastwave) && lastwave == Rprima && Rprima ~= qrs
-        if ((qrsoff-qrs)>Rprimarestriction1*(fs))||(qrsoff-Rprima>Rprimarestriction2*(fs))
+        if ((offsetLimit-qrs)>Rprimarestriction1*(fs))||(offsetLimit-Rprima>Rprimarestriction2*(fs))
             lastwave = S;
             if (lastwave == qrs)
                 picoffset=pp;
@@ -606,13 +618,14 @@ for i = 1:length(blockQrs)
             elseif (lastwave == zpp)
                 picoffset = ppostzpp;
             end
-            qrsoff = search.waveBoundary('offset', picoffset, w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Koffset);
+            [qrsoff, offsetLimit] = search.waveBoundary('offset', picoffset, ...
+                w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Koffset, p.waveletSupport(:, 2));
             Rprima = [];
         end
     end
     if ~isempty(S) && ~isempty(lastwave) && ~isempty(firstwave) && ...
             lastwave == S && firstwave ~= S && S ~= qrs
-        if ((qrsoff-qrs)>Srestriction1*(fs))||(qrsoff-S>Srestriction2*(fs))
+        if ((offsetLimit-qrs)>Srestriction1*(fs))||(offsetLimit-S>Srestriction2*(fs))
             lastwave = R;
             if (lastwave == qrs)
                 picoffset=pp;
@@ -621,7 +634,8 @@ for i = 1:length(blockQrs)
             elseif (lastwave == zpp)
                 picoffset = ppostzpp;
             end
-            qrsoff = search.waveBoundary('offset', picoffset, w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Kroff);
+            qrsoff = search.waveBoundary('offset', picoffset, ...
+                w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Kroff, p.waveletSupport(:, 2));
             S = [];
         end
     end

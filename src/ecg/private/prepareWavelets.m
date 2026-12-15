@@ -71,7 +71,6 @@ p.firstmin      = 0.050;       % time discarded at the beginning of an excerpt
 p.nghbhd        = 0.025;       % neighbourhood for maxima across scales
 p.peakRatio  = 1.2;         % a modulus peakRatio times larger than the others is chosen
 p.thmax         = 5 + log(5);  % maximum log(abs(W(:,3))) in a maximum line
-p.searchbackThreshold = 5 + log(5);  % not used
 p.thfraction    = 0.5;         % tolerance below the average log(abs(W(:,3))) in a maximum line
 p.intvlthr2     = 0.15;        % interval to consider isolated maximum lines
 p.intvlthr1     = 0.12;        % interval to consider redundant maximum lines

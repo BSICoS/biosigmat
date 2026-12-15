@@ -6,6 +6,7 @@ function w = waveletBlock(ecg, bank, block)
 
 x = ecg(block.start:block.stop);
 w = zeros(block.last - block.first + 1, 5);
+support = waveletSupport(bank, block);
 for scale = 1:5
     kernel = bank.coefficients{scale};
     delay = bank.delays(scale);
@@ -14,8 +15,8 @@ for scale = 1:5
     end
     % Causal output k+delay belongs to ECG sample k. Outside the full
     % filter support, the aligned coefficient remains zero.
-    first = max(block.first, block.start + numel(kernel) - 1 - delay);
-    last = min(block.last, block.stop - delay);
+    first = support(1, scale);
+    last = support(2, scale);
     if first <= last
         filtered = filter(kernel, 1, x);
         w(first-block.first+1:last-block.first+1, scale) = ...

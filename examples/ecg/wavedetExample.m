@@ -2,7 +2,8 @@
 %
 % This example uses wavedet to detect beats in the Medicom ECG sampled at
 % 256 Hz. The first figure marks both the morphological R wave and the
-% principal deflection of each QRS on the full recording. A timing example
+% principal deflection of each QRS on the full recording. The scale plots show how
+% the detector locates the QRS reference. A timing example
 % compares internal preparation with reuse of a filter bank. The final figure
 % compares two recorded beats and shows how reversing the lead polarity
 % can produce a QS complex with a QRS mark and no identifiable R wave.
@@ -22,7 +23,7 @@ t = signalsData.time;
 fs = 256;  % Sampling frequency (Hz)
 
 % For one ECG, let wavedet prepare the filters for fs internally.
-[rWaveTimes, qrsTimes] = wavedet(ecg, fs);
+[rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs);
 
 
 %% Plot detections on the full ECG
@@ -44,8 +45,61 @@ xlim([t(1) t(end)]);
 grid on;
 xlabel('Time (s)');
 ylabel('ECG (a.u.)');
-title('Detected R waves and QRS marks');
-legend('ECG', 'Morphological R', 'QRS mark', 'Location', 'best');
+title('R peaks and principal QRS deflections');
+legend('ECG', 'R peak', 'QRS reference (scale 1 zero crossing)', 'Location', 'best');
+
+%% Follow the QRS reference from scale 4 to scale 1
+% The detector links same-sign extrema across scales, then searches for a
+% zero crossing between opposite slopes on scale 1. The reference is the
+% sample nearest zero in the crossing pair. It need not be the first R.
+% Dashed levels show the initial excerpt thresholds, before search-back.
+% The annotations describe internal defaults in prepareWavelets. They are
+% not name-value arguments. The shaded interval starts at the reference.
+beat = 106;
+block = wavelets.blocks(1);
+w = block.coefficients;
+samples = block.first:block.last;
+timeMs = 1000 * (t(samples) - qrsTimes(beat));
+visible = timeMs >= -180 & timeMs <= 320;
+threshold = 0.5 * sqrt(mean(w.^2, 1, 'omitnan'));
+threshold(4) = 2 * threshold(4);
+refractoryMs = 275;  % refrper
+scaleNotes = {'QRS zero crossing   |   timelapthr = 125 ms from the first slope', ...
+              'Nearby extrema   |   pictime = 100 ms on either side', ...
+              'Competing slopes   |   peakRatio = 1.2 for height per sample', ...
+              'Start here   |   nghbhd = 25 ms on either side when linking to finer scales'};
+
+figure('Name', 'WaveDet detection scales', 'Position', [80 80 960 760]);
+layout = tiledlayout(5, 1, 'TileSpacing', 'compact', 'Padding', 'compact');
+title(layout, 'Beat 106   |   Dashed levels show the initial detection thresholds');
+ax = gobjects(5, 1);
+ax(1) = nexttile;
+plot(timeMs(visible), ecg(samples(visible)), 'Color', [0.25 0.25 0.25]);
+hold on;
+xregion(0, refractoryMs, 'FaceColor', qrsColor, 'FaceAlpha', 0.10);
+xline(1000 * (rWaveTimes(beat) - qrsTimes(beat)), '--', 'R', ...
+    'Color', rColor, 'LabelOrientation', 'horizontal', 'LabelHorizontalAlignment', 'left');
+xline(0, '-', 'R''', 'LabelOrientation', 'horizontal', 'Color', qrsColor);
+title('After a detection   |   refrper = 275 ms (shaded)');
+ylabel('ECG (a.u.)');
+grid on;
+
+for scale = 4:-1:1
+    ax(6 - scale) = nexttile;
+    plot(timeMs(visible), w(visible, scale), 'Color', [0.16 0.32 0.58]);
+    yline([-1 1] * threshold(scale), '--', 'Color', rColor);
+    xline(0, 'Color', qrsColor);
+    if scale == 1
+        hold on;
+        plot(0, w(timeMs == 0, scale), 'o', 'MarkerFaceColor', qrsColor, 'Color', qrsColor);
+    end
+    title(scaleNotes{scale});
+    ylabel(sprintf('Scale %d', scale));
+    grid on;
+end
+linkaxes(ax, 'x');
+xlim(ax(1), [-180 320]);
+xlabel('Time from QRS reference (ms)');
 
 %% Reuse a filter bank across recordings at the same sampling frequency
 % Each pass uses the same ECG here so both loops do identical detection work.
@@ -83,9 +137,9 @@ reversedEcg = -ecg;
 detailSignals = {ecg, ecg, reversedEcg};
 detailR = [rWaveTimes(recordedBeats); reversedR(reversedBeat)];
 detailQrs = [qrsTimes(recordedBeats); reversedQrs(reversedBeat)];
-panelTitles = {'Beat 105 (R)', 'Beat 106 (R prime)', 'Beat 105, reversed (QS)'};
+panelTitles = {'105: reference = R', '106: reference = R''', '105 reversed: QS (no R)'};
 
-figure('Name', 'R waves and QRS marks');
+figure('Name', 'Principal QRS deflections', 'Position', [80 80 1100 420]);
 for panel = 1:numel(detailQrs)
     subplot(1, 3, panel);
     lead = detailSignals{panel};
@@ -101,11 +155,16 @@ for panel = 1:numel(detailQrs)
     plot(qrs, lead(round(qrs * fs) + 1), 'o', 'Color', qrsColor, ...
         'MarkerFaceColor', qrsColor, 'MarkerSize', 5);
     xlim(limits);
+    ylim padded;
     grid on;
     xlabel('Time (s)');
     ylabel('ECG (a.u.)');
     title(panelTitles{panel});
     if panel == 1
-        legend('ECG', 'Morphological R', 'QRS mark', 'Location', 'best');
+        legend('ECG', 'R', 'QRS reference (R)', 'Location', 'southoutside');
+    elseif panel == 2
+        legend('ECG', 'R', 'QRS reference (R'')', 'Location', 'southoutside');
+    else
+        legend('Reversed ECG', 'QRS reference (QS)', 'Location', 'southoutside');
     end
 end

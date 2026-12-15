@@ -28,7 +28,6 @@ function [rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs, varargin)
 %
 %   See also WAVELETBANK, WAVEDEL, PANTOMPKINS
 
-
 narginchk(2, 4);
 nargoutchk(0, 3);
 
@@ -132,7 +131,7 @@ function [position, lastQrs, beatRange, numBeats, blockQrs, p] = detectQrsBlock(
 %     lastQrs         last detected QRS in recording samples
 %     numBeats        number of beats detected so far
 %     lastAnnotation  last annotated sample of the previous excerpt
-%     p               parameters from waveletDefaults
+%     p               parameters from prepareWavelets
 %
 %   Outputs
 %     beatRange       [first last] beat numbers for this excerpt
@@ -140,229 +139,240 @@ function [position, lastQrs, beatRange, numBeats, blockQrs, p] = detectQrsBlock(
 %     p               refractory period history, updated if adaptation is enabled
 %     The recording positions, last QRS and beat count are updated as well.
 %
-%   Logic identical to the legacy fiducialf (BioSigBrowser, R. Almeida,
-%   J.P. Martinez), except for one fix: see the NOTE in the search-back of
-%   the initial gap.
 search = waveletSearch();
 fs = p.freq;
-if p.refractoryReduction>=1
-    p.refractoryReduction=0.9;
+if p.refractoryReduction >= 1
+    p.refractoryReduction = 0.9;
 end
 
-refrper=p.refrper(end);
-peakRatio=p.peakRatio;
-beatRange=[];
-first = firstNewSample-round(recordSamples(1))+1;
-first = max(ceil(fs*p.firstmin), first - ceil(1*fs));
+refractoryPeriod = p.refrper(end);
+peakRatio = p.peakRatio;
+beatRange = [];
+first = firstNewSample - round(recordSamples(1)) + 1;
+first = max(ceil(fs * p.firstmin), first - ceil(1 * fs));
 
 % Follow same-polarity modulus maxima from scale 4 down to scale 1.
-% Each column of m tracks one candidate across the four scales.
-n = search.modulusMaxima(w(:,4),first,thresholds(4),0);
+% Each column of lines tracks one candidate across the four scales.
+scale4Peaks = search.modulusMaxima(w(:, 4), first, thresholds(4), 0);
 
-if ~isempty(n)
-    polarity = sign(w(n,4))';   % Maximum or minimum?
-    searchRadius = ceil(fs*p.nghbhd);   % Definition of neighborhood 25 ms.
-    m = zeros(4,length(n));
-    m(4,:) = n';   % Positions of maximum moduli
+if ~isempty(scale4Peaks)
+    polarity = sign(w(scale4Peaks, 4))';
+    searchRadius = ceil(fs * p.nghbhd);
+    lines = zeros(4, length(scale4Peaks));
+    lines(4, :) = scale4Peaks';
     for scale = 3:-1:1
-        for k = 1:size(m,2)
-            center = m(scale+1,k);
+        for k = 1:size(lines, 2)
+            center = lines(scale + 1, k);
             firstSample = center - searchRadius;
-            lastSample = min(center + searchRadius, size(w,1));
-            segment = w(max(firstSample,1):lastSample, scale);
+            lastSample = min(center + searchRadius, size(w, 1));
+            segment = w(max(firstSample, 1):lastSample, scale);
             peaks = search.modulusMaxima(segment, 2, thresholds(scale), polarity(k));
             % Main detection indexes peaks relative to the nominal window start.
             peaks = firstSample - 1 + peaks;
             if isscalar(peaks)
-                m(scale,k) = peaks;
+                lines(scale, k) = peaks;
             elseif ~isempty(peaks)
-                amplitudes = abs(w(peaks,scale));
+                amplitudes = abs(w(peaks, scale));
                 if peakRatio > 1 && any(isfinite(amplitudes) & amplitudes > 0)
                     [~, index] = max(amplitudes);
                 else
                     [~, index] = min(abs(center - peaks));
                 end
-                m(scale,k) = peaks(index);
+                lines(scale, k) = peaks(index);
             end
         end
         % Discard lines that could not be followed to this scale.
-        missing = m(scale,:) == 0;
-        m(:,missing) = [];
+        missing = lines(scale, :) == 0;
+        lines(:, missing) = [];
         polarity(missing) = [];
     end
     % Reject weak maxima lines using their log magnitude at scale 3.
-    alpha = log(abs(w(m(3,:),3)));
-    th=min(p.thmax,mean(alpha)-p.thfraction);
-    ind = find(alpha<=th);
-    if ~isempty(ind)
-        m(:,ind) = [];
-        polarity(ind)=[];
+    logMagnitude = log(abs(w(lines(3, :), 3)));
+    regularityThreshold = min(p.thmax, mean(logMagnitude) - p.thfraction);
+    weakLines = find(logMagnitude <= regularityThreshold);
+    if ~isempty(weakLines)
+        lines(:, weakLines) = [];
+        polarity(weakLines) = [];
     end
-    thresinterval2 = ceil(p.intvlthr2* fs);
-    % threshold interval to consider isolated maximum lines
-    ind = find( ((m(1,2:end-1)-m(1,1:end-2))>thresinterval2) ...
-        &      (m(1,3:end)- m(1,2:end-1))>thresinterval2)+1;
+    isolationLimit = ceil(p.intvlthr2 * fs);
+    % Discard lines with no close neighbour on either side.
+    isolatedLines = find(((lines(1, 2:end - 1) - lines(1, 1:end - 2)) > isolationLimit) ...
+        &      (lines(1, 3:end)- lines(1, 2:end - 1)) > isolationLimit) + 1;
 
-    if size(m,2)<2 && ~isempty(ind), ind=1; end   % when only one maximum
-    m(:,ind) = [];   % Discard isolated maximum lines
-    polarity(ind)=[];
-    % Threshold interval for considering redundancy
-    redundant = false(1, size(m,2));
-    thresinterval = ceil(p.intvlthr1*fs);
-    for l = find(polarity>0)   % For each positive maximum line
-        if ~redundant(l)   % If it has not been declared redundant yet
-            ind=find((m(3,:)>m(3,l)-p.redundancyWindowFactor*thresinterval)&(m(3,:)<m(3,l)+p.redundancyWindowFactor*thresinterval)&polarity>0);
-            if length(ind)>1   % If more than one --> redundancy
-                [~,ind2]= max(abs(w(m(3,ind),3)));
-                ind(ind2)=[];
-                redundant(ind) = true;
+    if size(lines, 2) < 2 && ~isempty(isolatedLines), isolatedLines = 1; end
+    lines(:, isolatedLines) = [];
+    polarity(isolatedLines) = [];
+    % Keep the strongest positive line in each redundancy window.
+    redundant = false(1, size(lines, 2));
+    pairLimit = ceil(p.intvlthr1 * fs);
+    for lineIndex = find(polarity > 0)
+        if ~redundant(lineIndex)
+            neighbors = find((lines(3, :) > lines(3, lineIndex) - p.redundancyWindowFactor * pairLimit) ...
+                & (lines(3, :) < lines(3, lineIndex) + p.redundancyWindowFactor * pairLimit) & polarity > 0);
+            if length(neighbors) > 1
+                [~, strongestIndex] = max(abs(w(lines(3, neighbors), 3)));
+                neighbors(strongestIndex) = [];
+                redundant(neighbors) = true;
             end
         end
     end
-    m(:,redundant)=[];   % Discard redundant lines
-    polarity(redundant)=[];
-    redundant = false(1, size(m,2));
-    for l = find(polarity>0)   % For each remaining positive maximum line
-        ind=find((m(3,:)>m(3,l)-thresinterval)&(m(3,:)<m(3,l)+thresinterval)&polarity<0);
-        % Search for negative minima near it
-        if length(ind)>1   % If more than one ---> redundancy
-            heightPerSample = abs(w(m(3,ind),3)./(m(3,ind)'-m(3,l)));
-            [mx,indmx]=max(heightPerSample);
-            ind2=ind;
-            heightPerSample(indmx)=[]; ind2(indmx)=[];
-            if all((mx./heightPerSample)>peakRatio)
-                redundant(ind2) = true;
+    lines(:, redundant) = [];
+    polarity(redundant) = [];
+
+    % For competing opposite slopes, prefer a clearly dominant slope or the nearest one.
+    redundant = false(1, size(lines, 2));
+    for lineIndex = find(polarity > 0)
+        neighbors = find((lines(3, :) > lines(3, lineIndex) - pairLimit) ...
+            & (lines(3, :) < lines(3, lineIndex) + pairLimit) & polarity < 0);
+        if length(neighbors) > 1
+            heightPerSample = abs(w(lines(3, neighbors), 3) ./ (lines(3, neighbors)'-lines(3, lineIndex)));
+            [bestRatio, bestIndex] = max(heightPerSample);
+            otherLines = neighbors;
+            heightPerSample(bestIndex) = []; otherLines(bestIndex) = [];
+            if all((bestRatio./heightPerSample) > peakRatio)
+                redundant(otherLines) = true;
             else
-                [~,aux2]=min(abs(m(3,l)-m(3,ind)));
-                ind(aux2)=[];
-                redundant(ind) = true;
+                [~, nearestIndex] = min(abs(lines(3, lineIndex) - lines(3, neighbors)));
+                neighbors(nearestIndex) = [];
+                redundant(neighbors) = true;
             end
         end
     end
-    m(:,redundant)=[];   % Discard redundant lines
-    polarity(redundant)=[];
-    redundant = false(1, size(m,2));
-    for l = find(polarity<0)   % For each remaining negative minimum line
-        ind = find((m(3,:)>m(3,l)-thresinterval)&(m(3,:)<m(3,l)+thresinterval)&polarity>0);
-        % Search for positive maxima near it
-        if length(ind)>1   % If more than one ----> redundancy
-            heightPerSample = abs(w(m(3,ind),3)./(m(3,ind)'-m(3,l)));
-            [mx,indmx]=max(heightPerSample);
-            ind2=ind;
-            heightPerSample(indmx)=[]; ind2(indmx)=[];
-            if all((mx./heightPerSample)>peakRatio)
-                redundant(ind2) = true;
+    lines(:, redundant) = [];
+    polarity(redundant) = [];
+
+    % Repeat with negative lines as anchors.
+    redundant = false(1, size(lines, 2));
+    for lineIndex = find(polarity < 0)
+        neighbors = find((lines(3, :) > lines(3, lineIndex) - pairLimit) ...
+            & (lines(3, :) < lines(3, lineIndex) + pairLimit) & polarity > 0);
+        if length(neighbors) > 1
+            heightPerSample = abs(w(lines(3, neighbors), 3) ./ (lines(3, neighbors)'-lines(3, lineIndex)));
+            [bestRatio, bestIndex] = max(heightPerSample);
+            otherLines = neighbors;
+            heightPerSample(bestIndex) = []; otherLines(bestIndex) = [];
+            if all((bestRatio./heightPerSample) > peakRatio)
+                redundant(otherLines) = true;
             else
-                [~,aux2]=min(abs(m(3,l)-m(3,ind)));
-                ind(aux2)=[];   % RULE 1
-                redundant(ind) = true;
+                [~, nearestIndex] = min(abs(lines(3, lineIndex) - lines(3, neighbors)));
+                neighbors(nearestIndex) = [];
+                redundant(neighbors) = true;
             end
         end
     end
-    m(:,redundant)=[];   % Discard redundant lines
-    polarity(redundant)=[];
+    lines(:, redundant) = [];
+    polarity(redundant) = [];
     % Removing redundant lines can leave previously supported lines isolated.
-    ind = find( ((m(1,2:end-1)-m(1,1:end-2))>thresinterval2) ...
-        &      (m(1,3:end)- m(1,2:end-1))>thresinterval2)+1;
-    if size(m,2)<2 && ~isempty(ind), ind=1; end   % when only one maximum
-    m(:,ind) = [];   % Discard isolated maximum lines
-    polarity(ind)=[];
-    if size(m,2)<2
-        m=[];
-        polarity=[];
+    isolatedLines = find(((lines(1, 2:end - 1) - lines(1, 1:end - 2)) > isolationLimit) ...
+        &      (lines(1, 3:end)- lines(1, 2:end - 1)) > isolationLimit) + 1;
+    if size(lines, 2) < 2 && ~isempty(isolatedLines), isolatedLines = 1; end
+    lines(:, isolatedLines) = [];
+    polarity(isolatedLines) = [];
+    if size(lines, 2) < 2
+        lines = [];
+        polarity = [];
     end
-    linesToRemove = false(1, size(m,2));
+    linesToRemove = false(1, size(lines, 2));
     % Require a nearby scale-2 extremum on at least one side.
-    for ii=1:size(m,2)
-        pa = search.adjacentExtremum('before', w(max(1,m(2,ii)-round(p.pictime*fs)):m(2,ii),2),m(2,ii));
-        % first peak before detected qrs position at scale 2
-        pp = search.adjacentExtremum('after', w(m(2,ii):min(size(w,1),m(2,ii)+round(p.pictime*fs)),2),m(2,ii));
-        if isempty(pa) && isempty(pp)
-            linesToRemove(ii) = true;
+    for lineIndex = 1:size(lines, 2)
+        center = lines(2, lineIndex);
+        peakBefore = search.adjacentExtremum('before', w(max(1, center - round(p.pictime * fs)):center, 2), center);
+        peakAfter = ...
+            search.adjacentExtremum('after', w(center:min(size(w, 1), center + round(p.pictime * fs)), 2), center);
+        if isempty(peakBefore) && isempty(peakAfter)
+            linesToRemove(lineIndex) = true;
         end
     end
-    m(:,linesToRemove)=[];
-    polarity(linesToRemove)=[];
+    lines(:, linesToRemove) = [];
+    polarity(linesToRemove) = [];
     % Mark each QRS at the scale-1 zero crossing between opposite slopes.
-    crossingWindow = ceil(p.timelapthr*fs);
-    [blockQrs, candidateAmplitude] = pairQrsSlopes(w(:,1), m, polarity, thresinterval, crossingWindow);
+    crossingWindow = ceil(p.timelapthr * fs);
+    [blockQrs, candidateAmplitude] = pairQrsSlopes(w(:, 1), lines, polarity, pairLimit, crossingWindow);
 
     % Keep the stronger candidate within each refractory interval.
     if ~isempty(blockQrs)
-        blockQrs = resolveRefractoryPeriod(blockQrs, candidateAmplitude, ceil(refrper*fs));
-        if abs(recordSamples(blockQrs(1)) - lastQrs)< refrper*fs   % refractory period after the
-            blockQrs(1)=[];
-        end   % last beat of the previous excerpt
+        blockQrs = resolveRefractoryPeriod(blockQrs, candidateAmplitude, ceil(refractoryPeriod * fs));
+
+        % Respect the refractory period of the previous excerpt.
+        if abs(recordSamples(blockQrs(1)) - lastQrs) < refractoryPeriod * fs
+            blockQrs(1) = [];
+        end
     end
     % Search long RR intervals again with lower detection thresholds.
     if ~isempty(blockQrs)
-        if length(blockQrs)>1
-            rr = ([max(recordSamples(blockQrs(1))-lastQrs,blockQrs(1)) blockQrs(2:end)-blockQrs(1:end-1)]);
-            medianRr = [rr(1) 0.5*(rr(1)+rr(2)) median([rr(3:end);rr(2:end-1);rr(1:end-2)])];
-            ind = find((rr(2:end)>p.rrmaxlim*medianRr(1:end-1)) & (rr(1:end-1)>p.rrmaxmaxlim*fs) |  rr(2:end)>p.rrmaxlimsec*fs);
+        if length(blockQrs) > 1
+            rr = ([max(recordSamples(blockQrs(1)) - lastQrs, blockQrs(1)) blockQrs(2:end) - blockQrs(1:end-1)]);
+            medianRr = [rr(1) 0.5*(rr(1) + rr(2)) median([rr(3:end); rr(2:end-1); rr(1:end-2)])];
+            gapStarts = find((rr(2:end) > p.rrmaxlim * medianRr(1:end - 1)) ...
+                & (rr(1:end - 1) > p.rrmaxmaxlim * fs) |  rr(2:end) > p.rrmaxlimsec * fs);
             % adaptive refractory period (only if refractoryReduction > 0)
-            if p.refractoryReduction>0 && refrper>0.250
-                while sum(medianRr<refrper*fs*4/3)/length(medianRr)>0.6
-                    refrper=refrper*p.refractoryReduction;
+            if p.refractoryReduction > 0 && refractoryPeriod > 0.250
+                while sum(medianRr < refractoryPeriod * fs*4/3)/length(medianRr) > 0.6
+                    refractoryPeriod = refractoryPeriod * p.refractoryReduction;
                 end
-                if p.refrper(end)~=refrper
-                    p.refrper(end+1)=refrper;
-                    p.refrperdef(end+1)=recordSamples(blockQrs(1));
+                if p.refrper(end) ~= refractoryPeriod
+                    p.refrper(end + 1) = refractoryPeriod;
+                    p.refrperdef(end + 1) = recordSamples(blockQrs(1));
                 end
             end
-            recoveredByGap = cell(1, numel(ind));
-            for k = 1:numel(ind)
-                l = ind(k);
-                searchSamples = (blockQrs(l)+ceil(refrper*fs)) : (blockQrs(l+1)-ceil(refrper*fs));
-                if length(searchSamples)>p.minSearchbackWindow*fs
-                    recoveredByGap{k} = searchBackQrs(w(searchSamples,:), searchSamples(1), thresholds', th, p);
+            recoveredByGap = cell(1, numel(gapStarts));
+            for k = 1:numel(gapStarts)
+                beatIndex = gapStarts(k);
+                searchSamples = ...
+                    (blockQrs(beatIndex) + ceil(refractoryPeriod * fs)) : (blockQrs(beatIndex + 1) - ceil(refractoryPeriod * fs));
+                if length(searchSamples) > p.minSearchbackWindow * fs
+                    recoveredByGap{k} = ...
+                        searchBackQrs(w(searchSamples, :), searchSamples(1), thresholds', regularityThreshold, p);
                 end
             end
             blockQrs = [blockQrs recoveredByGap{:}];
         else   % only one detection
-            if blockQrs > max(p.gapthrs,ceil(refrper*fs))   % initial gap
-                if (~exist('th','var') || isnan(th)), th = p.thmax ; end
-                % NOTE: the legacy code indexed w(1:k) (first column only), which
-                % made searchBackQrs fail; the whole transform is passed here.
-                recoveredQrs = searchBackQrs(w(1:(blockQrs-ceil(refrper*fs)),:), 1, thresholds', th, p);
+            if blockQrs > max(p.gapthrs, ceil(refractoryPeriod * fs))   % initial gap
+                if (~exist('regularityThreshold', 'var') || isnan(regularityThreshold))
+                    regularityThreshold = p.thmax;
+                end
+                recoveredQrs = ...
+                    searchBackQrs(w(1:(blockQrs-ceil(refractoryPeriod * fs)), :), 1, thresholds', regularityThreshold, p);
                 blockQrs = [blockQrs recoveredQrs];
             end
         end
     else   % in case there is no detection, searchback anyway
-        if (~exist('th','var') || isnan(th)), th = p.thmax ; end
-        recoveredQrs = searchBackQrs(w, 1, thresholds', th, p);
+        if (~exist('regularityThreshold', 'var') || isnan(regularityThreshold))
+            regularityThreshold = p.thmax;
+        end
+        recoveredQrs = searchBackQrs(w, 1, thresholds', regularityThreshold, p);
         blockQrs = recoveredQrs;
     end
     if ~isempty(blockQrs)
         blockQrs = sort(blockQrs);
-        if length(blockQrs)>1
-            rr = ([recordSamples(blockQrs(1))-lastQrs, blockQrs(2:end)-blockQrs(1:end-1)]);
-            medianRr = [rr(1) 0.5*(rr(1)+rr(2)) median([rr(3:end);rr(2:end-1);rr(1:end-2)])];
+        if length(blockQrs) > 1
+            rr = ([recordSamples(blockQrs(1)) - lastQrs, blockQrs(2:end) - blockQrs(1:end-1)]);
+            medianRr = [rr(1) 0.5*(rr(1) + rr(2)) median([rr(3:end); rr(2:end-1); rr(1:end-2)])];
         else
-            medianRr =1;
+            medianRr = 1;
         end
-        if length(w)-blockQrs(end) >  p.gapthrs*medianRr   % If there is a final "gap"
-            searchSamples= (blockQrs(end)+ceil(refrper*fs) : length(w));
-            if length(searchSamples)>p.minSearchbackWindow*fs
-                recoveredQrs = searchBackQrs(w(searchSamples,:), searchSamples(1), thresholds', th, p);
+        if length(w) - blockQrs(end) > p.gapthrs * medianRr
+            searchSamples = (blockQrs(end) + ceil(refractoryPeriod * fs) : length(w));
+            if length(searchSamples) > p.minSearchbackWindow * fs
+                recoveredQrs = ...
+                    searchBackQrs(w(searchSamples, :), searchSamples(1), thresholds', regularityThreshold, p);
                 blockQrs = [blockQrs recoveredQrs];
             end
         end
         % The excerpt overlap provides P and T context at the block edges.
-        if (blockQrs(1) <= p.pwaveout*fs)
-            blockQrs(1)=[];
+        if (blockQrs(1) <= p.pwaveout * fs)
+            blockQrs(1) = [];
         end
-        % If the P-wave is not in the present segment, discard the beat, because the
-        % the beat should have been detected in the last segment.
+        % Exclude beats already annotated in the previous excerpt.
         if ~isempty(lastQrs)
-            blockQrs(recordSamples(blockQrs)<= lastQrs + refrper*fs)=[];
+            blockQrs(recordSamples(blockQrs) <= lastQrs + refractoryPeriod * fs) = [];
         end
         if ~isempty(blockQrs)
-            if recordSamples(blockQrs(1))<=lastAnnotation
-                blockQrs(1)=[];
+            if recordSamples(blockQrs(1)) <= lastAnnotation
+                blockQrs(1) = [];
             end
-            if (length(w)-blockQrs(end) < p.twaveout*fs)   % T wave not inside this excerpt:
-                blockQrs(end)=[];   % the beat is detected in the next one
+            if (length(w) - blockQrs(end) < p.twaveout * fs)   % T wave not inside this excerpt:
+                blockQrs(end) = [];   % the beat is detected in the next one
             end
             if ~isempty(blockQrs)
                 lastQrs = recordSamples(blockQrs(end));
@@ -373,7 +383,7 @@ if ~isempty(n)
         position.qrs(beatRange(1):beatRange(2)) = recordSamples(blockQrs);   % Fill QRS position
     end
 else
-    beatRange=[];blockQrs=[];
+    beatRange = []; blockQrs = [];
 end
 end
 
@@ -391,185 +401,189 @@ function recoveredQrs = searchBackQrs(w, firstSample, thresholds, regularityThre
 %   Isolated lines (more than intvlthr2 from their neighbours), a single
 %   line, or two lines too far apart are discarded; lines without a peak
 %   at scale 2^2 within pictime are discarded; candidates closer than
-%   refrper keep the largest one.
+%   p.refrper(end) keep the largest one.
 %
 %   W             wavelet transform of the search interval (rows x 5)
 %   FIRSTSAMPLE   first row of the search interval in the excerpt
 %   THRESHOLDS    detection thresholds for the excerpt (1x5)
 %   RECOVEREDQRS  recovered QRS positions in excerpt samples
 %
-%   Logic identical to the legacy searchbk.
 search = waveletSearch();
-freq = p.freq;
+fs = p.freq;
 
-searchbackRegularityMargin=p.searchbackRegularityMargin;
-peakRatio=p.peakRatio;
-crossingWindow = ceil(p.timelapthr*freq);
+searchbackRegularityMargin = p.searchbackRegularityMargin;
+peakRatio = p.peakRatio;
+crossingWindow = ceil(p.timelapthr * fs);
 
 % Halve all scale thresholds and halve the scale-4 threshold once more.
 thresholds = thresholds/2;
 thresholds(4) = thresholds(4)/2;
 
-n = search.modulusMaxima(w(:,4),2,thresholds(4),0);   % Search maximum moduli at scale 4
-searchRadius = ceil(freq*p.nghbhd);
+scale4Peaks = search.modulusMaxima(w(:, 4), 2, thresholds(4), 0);
+searchRadius = ceil(fs * p.nghbhd);
 
 % Each column follows one candidate from scale 4 to the finer scales.
-m = zeros(4,length(n));
-polarity = sign(w(n,4))';
-if ~isempty(n)
-    m(4,:) = n';
+lines = zeros(4, length(scale4Peaks));
+polarity = sign(w(scale4Peaks, 4))';
+if ~isempty(scale4Peaks)
+    lines(4, :) = scale4Peaks';
 end
 
 for scale = 3:-1:1
-    for k = 1:size(m,2)
-        center = m(scale+1,k);
+    for k = 1:size(lines, 2)
+        center = lines(scale + 1, k);
         firstSampleInWindow = max(center - searchRadius, 1);
-        lastSampleInWindow = min(center + searchRadius, size(w,1));
+        lastSampleInWindow = min(center + searchRadius, size(w, 1));
         segment = w(firstSampleInWindow:lastSampleInWindow, scale);
         peaks = search.modulusMaxima(segment, 2, thresholds(scale), polarity(k));
         peaks = firstSampleInWindow - 1 + peaks;
         if isscalar(peaks)
-            m(scale,k) = peaks;
+            lines(scale, k) = peaks;
         elseif ~isempty(peaks)
-            amplitudes = abs(w(peaks,scale));
+            amplitudes = abs(w(peaks, scale));
             % Search-back follows the strongest peak only if it stands alone.
             if nnz(max(amplitudes)./amplitudes < peakRatio) == 1
                 [~, index] = max(amplitudes);
             else
                 [~, index] = min(abs(center - peaks));
             end
-            m(scale,k) = peaks(index);
+            lines(scale, k) = peaks(index);
         end
     end
-    missing = m(scale,:) == 0;
-    m(:,missing) = [];
+    missing = lines(scale, :) == 0;
+    lines(:, missing) = [];
     polarity(missing) = [];
 end
 
 % Reject weak maxima lines using the lower search-back threshold.
-alpha = log(abs(w(m(3,:),3)));
-ind = find(alpha <= regularityThreshold-searchbackRegularityMargin);
-m(:,ind) = [];
-polarity(ind) = [];
+logMagnitude = log(abs(w(lines(3, :), 3)));
+weakLines = find(logMagnitude <= regularityThreshold - searchbackRegularityMargin);
+lines(:, weakLines) = [];
+polarity(weakLines) = [];
 
-thresinterval = ceil(p.intvlthr2 * freq);
+isolationLimit = ceil(p.intvlthr2 * fs);
 
-if size(m,2)>2
-    ind = find( ((m(1,2:end-1)-m(1,1:end-2))>thresinterval) ...
-        &      (m(1,3:end)- m(1,2:end-1))>thresinterval)+1;
-    if (m(1,2)-m(1,1))>thresinterval
-        ind = [1 ind];
+if size(lines, 2) > 2
+    isolatedLines = find(((lines(1, 2:end - 1) - lines(1, 1:end - 2)) > isolationLimit) ...
+        &      (lines(1, 3:end)- lines(1, 2:end - 1)) > isolationLimit) + 1;
+    if (lines(1, 2) - lines(1, 1)) > isolationLimit
+        isolatedLines = [1 isolatedLines];
     end
-    if (m(1,end)-m(1,end-1))>thresinterval
-        ind = [ind size(m,2)];
+    if (lines(1, end) - lines(1, end - 1)) > isolationLimit
+        isolatedLines = [isolatedLines size(lines, 2)];
     end
-    m(:,ind) =[];   % Discard isolated maximum lines
-    polarity(ind) = [];
+    lines(:, isolatedLines) = [];
+    polarity(isolatedLines) = [];
 
-elseif size(m,2)==2   % If only two lines
-    if (m(1,2)-m(1,1))>thresinterval   % discard them if too separated
-        m(:,1:2)=[];
-        polarity(1:2)=[];
+elseif size(lines, 2) == 2   % If only two lines
+    if (lines(1, 2) - lines(1, 1)) > isolationLimit   % discard them if too separated
+        lines(:, 1:2) = [];
+        polarity(1:2) = [];
     end
-elseif size(m,2)==1   % If only one, discard it
-    m(:,1)=[];
-    polarity(1)=[];
+elseif size(lines, 2) == 1   % If only one, discard it
+    lines(:, 1) = [];
+    polarity(1) = [];
 end
 
-% Threshold interval for considering redundancy
-redundant = false(1, size(m,2));
-thresinterval = ceil(p.intvlthr1*freq);
+% Keep the strongest positive line in each redundancy window.
+redundant = false(1, size(lines, 2));
+pairLimit = ceil(p.intvlthr1 * fs);
 
-for l = find(polarity>0)   % For each positive maximum line
-    if ~redundant(l)   % If it has not been declared redundant yet
-        ind=find((m(3,:)>m(3,l)-p.searchbackRedundancyFactor*thresinterval)&(m(3,:)<m(3,l)+p.searchbackRedundancyFactor*thresinterval)&polarity>0);
-        if length(ind)>1   % If more than one --> redundancy
-            [~,ind2]= max(abs(w(m(3,ind),3)));
-            ind(ind2)=[];
-            redundant(ind) = true;
+for lineIndex = find(polarity > 0)
+    if ~redundant(lineIndex)
+        neighbors = find((lines(3, :) > lines(3, lineIndex) - p.searchbackRedundancyFactor * pairLimit) ...
+            & (lines(3, :) < lines(3, lineIndex) + p.searchbackRedundancyFactor * pairLimit) & polarity > 0);
+        if length(neighbors) > 1
+            [~, strongestIndex] = max(abs(w(lines(3, neighbors), 3)));
+            neighbors(strongestIndex) = [];
+            redundant(neighbors) = true;
         end
     end
 end
 
-m(:,redundant)=[];   % Discard redundant lines
-polarity(redundant)=[];
-redundant = false(1, size(m,2));
+lines(:, redundant) = [];
+polarity(redundant) = [];
+redundant = false(1, size(lines, 2));
 
-for l = find(polarity>0)   % For each remaining positive maximum line
-    ind = find((m(3,:)>m(3,l)-thresinterval)&(m(3,:)<m(3,l)+thresinterval)&polarity<0);
-    % Search for negative minima near it
-    if length(ind)>1   % If more than one ---> redundancy
-        heightPerSample = abs(w(m(3,ind),3)./(m(3,ind)'-m(3,l)));
-        [mx,indmx]=max(heightPerSample);
-        ind2=ind;
-        heightPerSample(indmx)=[]; ind2(indmx)=[];
-        if all((mx./heightPerSample)>peakRatio)
-            redundant(ind2) = true;
+% For competing opposite slopes, prefer a clearly dominant slope or the nearest one.
+
+for lineIndex = find(polarity > 0)
+    neighbors = find((lines(3, :) > lines(3, lineIndex) - pairLimit) ...
+        & (lines(3, :) < lines(3, lineIndex) + pairLimit) & polarity < 0);
+    if length(neighbors) > 1
+        heightPerSample = abs(w(lines(3, neighbors), 3) ./ (lines(3, neighbors)'-lines(3, lineIndex)));
+        [bestRatio, bestIndex] = max(heightPerSample);
+        otherLines = neighbors;
+        heightPerSample(bestIndex) = []; otherLines(bestIndex) = [];
+        if all((bestRatio./heightPerSample) > peakRatio)
+            redundant(otherLines) = true;
         else
-            [~,aux2]=min(abs(m(3,l)-m(3,ind)));
-            ind(aux2)=[];
-            redundant(ind) = true;
+            [~, nearestIndex] = min(abs(lines(3, lineIndex) - lines(3, neighbors)));
+            neighbors(nearestIndex) = [];
+            redundant(neighbors) = true;
         end
     end
 end
-m(:,redundant)=[];   % Discard redundant lines
-polarity(redundant)=[];
-redundant = false(1, size(m,2));
-for l = find(polarity<0)   % For each remaining negative minimum line
-    ind = find((m(3,:)>m(3,l)-thresinterval)&(m(3,:)<m(3,l)+thresinterval)&polarity>0);
-    % Search for positive maxima near it
-    if length(ind)>1   % If more than one ----> redundancy
-        heightPerSample = abs(w(m(3,ind),3)./(m(3,ind)'-m(3,l)));
-        [mx,indmx]=max(heightPerSample);
-        ind2=ind;
-        heightPerSample(indmx)=[]; ind2(indmx)=[];
-        if all((mx./heightPerSample)>peakRatio)
-            redundant(ind2) = true;
+lines(:, redundant) = [];
+polarity(redundant) = [];
+
+% Repeat with negative lines as anchors.
+redundant = false(1, size(lines, 2));
+for lineIndex = find(polarity < 0)
+    neighbors = find((lines(3, :) > lines(3, lineIndex) - pairLimit) ...
+        & (lines(3, :) < lines(3, lineIndex) + pairLimit) & polarity > 0);
+    if length(neighbors) > 1
+        heightPerSample = abs(w(lines(3, neighbors), 3) ./ (lines(3, neighbors)'-lines(3, lineIndex)));
+        [bestRatio, bestIndex] = max(heightPerSample);
+        otherLines = neighbors;
+        heightPerSample(bestIndex) = []; otherLines(bestIndex) = [];
+        if all((bestRatio./heightPerSample) > peakRatio)
+            redundant(otherLines) = true;
         else
-            [~,aux2]=min(abs(m(3,l)-m(3,ind)));
-            ind(aux2)=[];
-            redundant(ind) = true;
+            [~, nearestIndex] = min(abs(lines(3, lineIndex) - lines(3, neighbors)));
+            neighbors(nearestIndex) = [];
+            redundant(neighbors) = true;
         end
     end
 end
-m(:,redundant)=[];
-polarity(redundant)=[];
+lines(:, redundant) = [];
+polarity(redundant) = [];
 
 % Remove lines left isolated after pruning redundant neighbours.
 
-ind = find( ((m(1,2:end-1)-m(1,1:end-2))>thresinterval) ...
-    &      (m(1,3:end)- m(1,2:end-1))>thresinterval)+1;
+isolatedLines = find(((lines(1, 2:end - 1) - lines(1, 1:end - 2)) > pairLimit) ...
+    &      (lines(1, 3:end)- lines(1, 2:end - 1)) > pairLimit) + 1;
 
-
-if size(m,2)<2 && ~isempty(ind), ind=1; end   % when only one maximum
-m(:,ind) = [];   % Discard isolated maximum lines
-polarity(ind)=[];
-if size(m,2)<2
-    m=[];
-    polarity=[];
+if size(lines, 2) < 2 && ~isempty(isolatedLines), isolatedLines = 1; end
+lines(:, isolatedLines) = [];
+polarity(isolatedLines) = [];
+if size(lines, 2) < 2
+    lines = [];
+    polarity = [];
 end
 
-linesToRemove = false(1, size(m,2));
+linesToRemove = false(1, size(lines, 2));
 % During search-back, require a scale-2 extremum on both sides.
-for ii=1:size(m,2)
-    pa = search.adjacentExtremum('before', w(max(1,m(2,ii)-round(p.pictime*freq)):m(2,ii),2),m(2,ii));
-    % first peak before detected qrs position at scale 2
-    pp = search.adjacentExtremum('after', w(m(2,ii):min(size(w,1),m(2,ii)+round(p.pictime*freq)),2),m(2,ii));
+for lineIndex = 1:size(lines, 2)
+    center = lines(2, lineIndex);
+    peakBefore = search.adjacentExtremum('before', w(max(1, center - round(p.pictime * fs)):center, 2), center);
+    peakAfter = ...
+        search.adjacentExtremum('after', w(center:min(size(w, 1), center + round(p.pictime * fs)), 2), center);
 
-    if isempty(pa) || isempty(pp)
-        linesToRemove(ii) = true;
+    if isempty(peakBefore) || isempty(peakAfter)
+        linesToRemove(lineIndex) = true;
     end
 end
 
-m(:,linesToRemove)=[];
-polarity(linesToRemove)=[];
+lines(:, linesToRemove) = [];
+polarity(linesToRemove) = [];
 
 % Pair opposite slopes and mark the first scale-1 zero crossing.
-[candidateSamples, candidateAmplitude] = pairQrsSlopes(w(:,1), m, polarity, thresinterval, crossingWindow);
+[candidateSamples, candidateAmplitude] = pairQrsSlopes(w(:, 1), lines, polarity, pairLimit, crossingWindow);
 
 % Keep the stronger candidate within each refractory interval.
-candidateSamples = resolveRefractoryPeriod(candidateSamples, candidateAmplitude, ceil(p.refrper(end)*freq));
-recoveredQrs = candidateSamples +firstSample -1;
+candidateSamples = resolveRefractoryPeriod(candidateSamples, candidateAmplitude, ceil(p.refrper(end) * fs));
+recoveredQrs = candidateSamples + firstSample - 1;
 end
 
 

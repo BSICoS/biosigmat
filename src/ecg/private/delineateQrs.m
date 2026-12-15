@@ -44,18 +44,13 @@ function [position, onsetPeaks] = locateQrsWaves(recordSamples, blockQrs, positi
 %   W, BEATRANGE, P) labels the QRS deflections and their boundaries.
 %
 %   For each beat (Martinez et al. 2004, sec. II-D, step 2; R. Almeida, PhD thesis):
-%     1. The main wave is defined by the modulus maxima pa (before) and pp
-%        (after) of W(:,2) around the fiducial point qrs, within
-%        +-qrsHalfWindow. If both have the same sign, the stronger opposite one
-%        nearby is used (prePeakWindow). Peaks of the same sign larger than
-%        umbral*dermax just before/after (prePeakWindow, postPeakWindow) extend
-%        the main wave (dermax: max |W(:,2)| in +-qrsHalfWindow).
-%     2. Waves before the main one: zero crossings of W(:,1) before pa
-%        (za, preCrossingWindow) and before the previous peak (zaa), kept only if
-%        the peak of W(:,2) that defines them is significant (umbral1a,
-%        umbral2a) and close enough (farza, farzaa).
-%     3. Waves after the main one: idem after pp (zp, zpp; postCrossingWindow,
-%        peakAfterCrossingWindow, umbral1p, umbral2p, farzp, farzpp).
+%     1. Find the scale-2 extrema on either side of the main QRS mark
+%        within qrsHalfWindow. If their signs match, look for a
+%        stronger opposite slope nearby. Peaks of the same sign above
+%        a fraction of the largest slope can extend the main wave.
+%     2. Search backwards for up to two scale-1 zero crossings. Check
+%        each crossing against the neighbouring scale-2 slope.
+%     3. Repeat forwards, using scale 2 for a negative main wave.
 %     4. The waves are labelled Q, R, S, R' depending on the polarity of the
 %        main wave and on which waves exist.
 %     5. QRS onset/end: waveBoundary on W(:,2) from the first/last
@@ -72,113 +67,114 @@ function [position, onsetPeaks] = locateQrsWaves(recordSamples, blockQrs, positi
 %   Outputs: the QRS limits and Q, R, S and R prime in record samples,
 %   plus the scale-2 wavelet slope used to locate each QRS onset.
 %
-%   Logic identical to the legacy qrswavef. Known legacy behaviours kept:
-%   Rprimarestriction2 is not used (Rprimarestriction1 is used instead);
-%   in negative QRS, zp/zpp are zero crossings of W(:,2) instead of W(:,1).
+%   Both R prime offset checks use Rprimarestriction1.
 search = waveletSearch();
 fs = p.freq;
 
 % Search windows and amplitude thresholds around the main QRS deflection.
-qrsHalfWindow=p.qrsHalfWindow;
-qrsOnsetWindow=p.qrsOnsetWindow;
-qrsOffsetWindow=p.qrsOffsetWindow;
+qrsHalfWindow = p.qrsHalfWindow;
+qrsOnsetWindow = p.qrsOnsetWindow;
+qrsOffsetWindow = p.qrsOffsetWindow;
 
-prePeakWindow=p.prePeakWindow;
-preCrossingWindow=p.preCrossingWindow;
-peakBeforeCrossingWindow=p.peakBeforeCrossingWindow;
-preNotchWindow=peakBeforeCrossingWindow;
-secondPreCrossingWindow=peakBeforeCrossingWindow;
-peakBeforeSecondCrossingWindow=peakBeforeCrossingWindow;
+prePeakWindow = p.prePeakWindow;
+preCrossingWindow = p.preCrossingWindow;
+peakBeforeCrossingWindow = p.peakBeforeCrossingWindow;
+preNotchWindow = peakBeforeCrossingWindow;
+secondPreCrossingWindow = peakBeforeCrossingWindow;
+peakBeforeSecondCrossingWindow = peakBeforeCrossingWindow;
 
-postPeakWindow=p.postPeakWindow;
-postCrossingWindow=p.postCrossingWindow;
-peakAfterCrossingWindow=p.peakAfterCrossingWindow;
-postNotchWindow=p.qrsHalfWindow;
-secondPostCrossingWindow=postCrossingWindow;
-peakAfterSecondCrossingWindow=peakAfterCrossingWindow;
+postPeakWindow = p.postPeakWindow;
+postCrossingWindow = p.postCrossingWindow;
+peakAfterCrossingWindow = p.peakAfterCrossingWindow;
+postNotchWindow = p.qrsHalfWindow;
+secondPostCrossingWindow = postCrossingWindow;
+peakAfterSecondCrossingWindow = peakAfterCrossingWindow;
 
-farza=p.farza;
-farzaa=p.farzaa;
-farzp=p.farzp;
-farzpp=p.farzpp;
+maxPreDelay = p.farza;
+maxPreSpacing = p.farzaa;
+maxPostDelay = p.farzp;
+maxPostSpacing = p.farzpp;
 
-firstwaverestriction=p.firstwaverestriction;
-Qwaverestriction=p.Qwaverestriction;
-Rwaverestriction=p.Rwaverestriction;
-Rprimarestriction1=p.Rprimarestriction1;
-Rprimarestriction2=p.Rprimarestriction1;   % legacy: p.Rprimarestriction2 is not used
-Srestriction1=p.Srestriction1;
-Srestriction2=p.Srestriction2;
+maxOnsetDelay = p.firstwaverestriction;
+maxQDelay = p.Qwaverestriction;
+maxRDelay = p.Rwaverestriction;
+maxOffsetFromQrs = p.Rprimarestriction1;
+maxOffsetFromRPrime = p.Rprimarestriction1;   % legacy: p.Rprimarestriction2 is not used
+maxSEndFromQrs = p.Srestriction1;
+maxSEndFromS = p.Srestriction2;
 
-umbral=p.umbral;
-umbral1p = p.umbral1p;
-umbral1a= p.umbral1a;
-umbral2a = p.umbral2a;
-umbral2p = p.umbral2p;
+notchFraction = p.umbral;
+postFraction = p.umbral1p;
+preFraction = p.umbral1a;
+outerPreFraction = p.umbral2a;
+outerPostFraction = p.umbral2p;
 
-Kron=p.Kron;
-Kroff=p.Kroff;
-Kq=p.Kq;
-Ks=p.Ks;
+Kron = p.Kron;
+Kroff = p.Kroff;
+Kq = p.Kq;
+Ks = p.Ks;
 % Keep fiducials in excerpt samples until all beats have been delineated.
 missing = nan(1, numel(blockQrs));
-pos = struct('QRSon', missing, 'Q', missing, 'R', missing, 'Rprima', missing, ...
+blockMarks = struct('QRSon', missing, 'Q', missing, 'R', missing, 'Rprima', missing, ...
     'S', missing, 'QRSoff', missing);
 onsetPeaks = missing;
 for i = 1:length(blockQrs)
     qrs = blockQrs(i);
-    Q=[]; S=[]; Rprima=[]; zaa=[]; zp=[]; zpp=[];
+    Q = []; S = []; rPrime = []; outerPreCrossing = []; postCrossing = []; outerPostCrossing = [];
     % Round the window samples after clipping both limits to the excerpt.
-    slopeSamples = max(qrs-qrsHalfWindow*fs,1):min(size(w,1),qrs+qrsHalfWindow*fs);
-    maxSlope = max(abs(w(round(slopeSamples),2)));
+    slopeSamples = max(qrs - qrsHalfWindow * fs, 1):min(size(w, 1), qrs + qrsHalfWindow * fs);
+    maxSlope = max(abs(w(round(slopeSamples), 2)));
 
-    % pa and pp are scale-2 slope peaks before and after the main QRS mark.
-    pa = search.adjacentExtremum('before', w(max(qrs-round(qrsHalfWindow*(fs)),1):qrs,2),qrs);
-    pp = search.adjacentExtremum('after', w(qrs:min(size(w,1),qrs+round(qrsHalfWindow*(fs))),2),qrs);
+    % Locate the slopes flanking the main QRS mark at scale 2.
+    leftSlope = search.adjacentExtremum('before', w(max(qrs-round(qrsHalfWindow * fs), 1):qrs, 2), qrs);
+    rightSlope = ...
+        search.adjacentExtremum('after', w(qrs:min(size(w, 1), qrs+round(qrsHalfWindow * fs)), 2), qrs);
     % Padding cannot establish the pair of slopes that labels QRS deflections.
     support = p.waveletSupport(:, 2);
     if qrs < support(1) || qrs > support(2) || ...
-            (isempty(pa) && qrs-round(qrsHalfWindow*fs) < support(1)) || ...
-            (isempty(pp) && qrs+round(qrsHalfWindow*fs) > support(2))
+            (isempty(leftSlope) && qrs - round(qrsHalfWindow * fs) < support(1)) || ...
+            (isempty(rightSlope) && qrs + round(qrsHalfWindow * fs) > support(2))
         continue;
     end
-    apa = w(pa,2);   % Amplitudes of pa and pp at scale 2
-    app = w(pp,2);
+    leftValue = w(leftSlope, 2);   % Amplitudes of leftSlope and rightSlope at scale 2
+    rightValue = w(rightSlope, 2);
 
     % For same-sign slopes, look on both sides for an opposite slope.
-    if (sign(apa)==sign(app))
-        paux =search.modulusMaxima(w(pp+1:min(pp+round(qrsHalfWindow*(fs)),size(w,1)),2),2,0,-sign(app));
-        if paux
-            pp2 = pp + paux(1);
+    if (sign(leftValue) == sign(rightValue))
+        peakOffsets = search.modulusMaxima( ...
+            w(rightSlope + 1:min(rightSlope + round(qrsHalfWindow * fs), size(w, 1)), 2), ...
+            2, 0, -sign(rightValue));
+        if peakOffsets
+            alternateRight = rightSlope + peakOffsets(1);
         else
-            pp2= [];
+            alternateRight = [];
         end
-        % If there is the next 100 ms some modulus maximum of the contrary sign of app
 
-        paux=search.modulusMaxima(flipud(w(max(1,pa-round(prePeakWindow*(fs))):pa-1,2)),2,0,-sign(apa));
-        if paux
-            pa2 = pp - paux(1);
+        peakOffsets = search.modulusMaxima( ...
+            flipud(w(max(1, leftSlope - round(prePeakWindow * fs)):leftSlope - 1, 2)), ...
+            2, 0, -sign(leftValue));
+        if peakOffsets
+            alternateLeft = rightSlope - peakOffsets(1);
         else
-            pa2=[];
+            alternateLeft = [];
         end
-        % If there is the next 70 ms some modulus maximum of the contrary sign of apa
 
-        if isempty(pp2)
-            if isempty(pa2)
+        if isempty(alternateRight)
+            if isempty(alternateLeft)
                 % Nothing
             else
-                pa = pa2; apa = w(pa2,2);
+                leftSlope = alternateLeft; leftValue = w(alternateLeft, 2);
             end
         else
-            if isempty(pa2)
-                pp = pp2; app = w(pp2,2);
+            if isempty(alternateLeft)
+                rightSlope = alternateRight; rightValue = w(alternateRight, 2);
             else
-                if abs(w(pp2,2))> abs(w(pa2,2))
-                    pp = pp2;
-                    app = w(pp2,2);
+                if abs(w(alternateRight, 2)) > abs(w(alternateLeft, 2))
+                    rightSlope = alternateRight;
+                    rightValue = w(alternateRight, 2);
                 else
-                    pa = pa2;
-                    apa = w(pa2,2);
+                    leftSlope = alternateLeft;
+                    leftValue = w(alternateLeft, 2);
                 end
             end
         end
@@ -186,487 +182,524 @@ for i = 1:length(blockQrs)
     end
 
     % Extend the main slopes over nearby notches of the same polarity.
-    paa = search.modulusMaxima(flipud(w(max(1,pa-round(prePeakWindow*(fs))):pa-1,2)),2,umbral*maxSlope,sign(w(pa,2)));
-    ppp = search.modulusMaxima(w(pp+1:fix(min(pp+round(postPeakWindow*(fs)),size(w,1))),2),2,umbral*maxSlope,sign(w(pp,2)));
+    leftNotches = search.modulusMaxima( ...
+        flipud(w(max(1, leftSlope - round(prePeakWindow * fs)):leftSlope - 1, 2)), ...
+        2, notchFraction * maxSlope, sign(w(leftSlope, 2)));
+    rightNotches = search.modulusMaxima( ...
+        w(rightSlope + 1:fix(min(rightSlope + round(postPeakWindow * fs), size(w, 1))), 2), ...
+        2, notchFraction * maxSlope, sign(w(rightSlope, 2)));
 
-
-    if ~isempty(paa)
-        paa = pa - paa(end);
-        pa = paa;
-        apa = max(w(paa,2),apa);
+    if ~isempty(leftNotches)
+        leftNotches = leftSlope - leftNotches(end);
+        leftSlope = leftNotches;
+        leftValue = max(w(leftNotches, 2), leftValue);
     end
 
-    if ~isempty(ppp)
-        ppp = pp + ppp(end);
-        pp = ppp;
-        app = max(app,w(ppp,2));
+    if ~isempty(rightNotches)
+        rightNotches = rightSlope + rightNotches(end);
+        rightSlope = rightNotches;
+        rightValue = max(rightValue, w(rightNotches, 2));
     end
 
     % The sign of the flanking slopes determines the polarity of the main wave.
 
-    if ~isempty(apa) && ~isempty(app) && apa > 0 && app < 0
-        ind = search.zeroCrossing(flipud(w(max(1,pa-round(preCrossingWindow*(fs))):pa-1,1)));
-        za = pa -ind;   % previous zero
-        if ~isempty(za)
-            paux= search.modulusMaxima(flipud(w(max(1,za-round(peakBeforeCrossingWindow*(fs))):za,2)),2,0,-1);
-            if paux
-                pantza = za - paux(1)+1;
+    if ~isempty(leftValue) && ~isempty(rightValue) && leftValue > 0 && rightValue < 0
+        crossing = ...
+            search.zeroCrossing(flipud(w(max(1, leftSlope - round(preCrossingWindow * fs)):leftSlope - 1, 1)));
+        preCrossing = leftSlope - crossing;
+        if ~isempty(preCrossing)
+            peakOffsets = search.modulusMaxima( ...
+                flipud(w(max(1, preCrossing - round(peakBeforeCrossingWindow * fs)):preCrossing, 2)), ...
+                2, 0, -1);
+            if peakOffsets
+                preSlope = preCrossing - peakOffsets(1) + 1;
             else
-                pantza = [];
+                preSlope = [];
             end
-            apantza = w(pantza,2);
+            preValue = w(preSlope, 2);
 
             % For a notched slope, use the outer peak and the larger magnitude.
-            paux =search.modulusMaxima(flipud(w(max(1,pantza-round(preNotchWindow*(fs))):pantza-1,2)),2,umbral2a*maxSlope,sign(w(pantza,2)));
-            if ~isempty(paux)
-                paux = pantza -paux(end);
-                pantza = paux;
-                apantza = sign(w(paux,2))*max(abs(apantza), abs(w(paux,2)));
+            peakOffsets = search.modulusMaxima( ...
+                flipud(w(max(1, preSlope - round(preNotchWindow * fs)):preSlope - 1, 2)), ...
+                2, outerPreFraction * maxSlope, sign(w(preSlope, 2)));
+            if ~isempty(peakOffsets)
+                peakOffsets = preSlope - peakOffsets(end);
+                preSlope = peakOffsets;
+                preValue = sign(w(peakOffsets, 2)) * max(abs(preValue), abs(w(peakOffsets, 2)));
             end
 
-            if isempty(pantza) || apantza > 0 || abs(apantza) < umbral1a*maxSlope
-                za = [];
+            if isempty(preSlope) || preValue > 0 || abs(preValue) < preFraction * maxSlope
+                preCrossing = [];
             end
 
-            if ~isempty(za)   % If we are interested in the zero crossing "za"
-                % Search for the zero crossign before "za", called "zaa"
+            if ~isempty(preCrossing)
+                % Look for a second crossing before the first deflection.
 
-                ind = search.zeroCrossing(flipud(w(max(1,pantza-round(secondPreCrossingWindow*(fs))):pantza-1,1)));
-                zaa = pantza-ind;
+                crossing = ...
+                    search.zeroCrossing(flipud(w(max(1, preSlope - round(secondPreCrossingWindow * fs)):preSlope - 1, 1)));
+                outerPreCrossing = preSlope - crossing;
 
-                if ~isempty(zaa)
-                    paux= search.modulusMaxima(flipud(w(max(1,zaa-round(peakBeforeSecondCrossingWindow*(fs))):zaa,2)),2,0,+1);   % Search positive peak before "zaa"
-                    if paux
-                        pantzaa = zaa - paux(1)+1;
+                if ~isempty(outerPreCrossing)
+                    peakOffsets = search.modulusMaxima( ...
+                        flipud(w(max(1, outerPreCrossing - round(peakBeforeSecondCrossingWindow * fs)):outerPreCrossing, 2)), ...
+                        2, 0, +1);
+                    if peakOffsets
+                        outerPreSlope = outerPreCrossing - peakOffsets(1) + 1;
                     else
-                        pantzaa = [];
+                        outerPreSlope = [];
                     end
-                    apantzaa = w(pantzaa,2);   % Amplitude of the peak anterior to zaa: apantzaa
-                    if isempty(pantzaa) || apantzaa < 0 || abs(apantzaa) < umbral2a*maxSlope
-                        zaa=[];
+                    outerPreValue = w(outerPreSlope, 2);
+                    if isempty(outerPreSlope) || outerPreValue < 0 || abs(outerPreValue) < outerPreFraction * maxSlope
+                        outerPreCrossing = [];
                     end
                 end
             end
         end
 
         % Repeat the search after the main wave for later QRS deflections.
-        ind = search.zeroCrossing(w(pp+1:min(size(w,1),pp+round(postCrossingWindow*(fs))),1));
-        zp = pp + ind;
-        if ~isempty(zp)
-            paux= search.modulusMaxima(w(zp:min(size(w,1),zp+round(peakAfterCrossingWindow*(fs))),2),2,0,+1);
-            if paux
-                ppostzp = zp + paux(1)-1;
+        crossing = ...
+            search.zeroCrossing(w(rightSlope + 1:min(size(w, 1), rightSlope + round(postCrossingWindow * fs)), 1));
+        postCrossing = rightSlope + crossing;
+        if ~isempty(postCrossing)
+            peakOffsets = search.modulusMaxima( ...
+                w(postCrossing:min(size(w, 1), postCrossing + round(peakAfterCrossingWindow * fs)), 2), ...
+                2, 0, +1);
+            if peakOffsets
+                postSlope = postCrossing + peakOffsets(1) - 1;
             else
-                ppostzp = [];
+                postSlope = [];
             end
-            appostzp = w(ppostzp,2);   % Amplitude of ppostzp at scale 2
+            postValue = w(postSlope, 2);
 
-            %  Protection against waves with cracks
-            %  If there is another peak of the same sign as ppostzp just after it, take it as the position of
-            %  the peak, and as amplitude, the maximum of the two.
-            paux =search.modulusMaxima(w(ppostzp+1:min(size(w,1),ppostzp+round(postNotchWindow*(fs))),2),2,umbral2p*maxSlope,sign(w(ppostzp,2)));
-            if ~isempty(paux)
-                paux = ppostzp + paux(end);
-                ppostzp = paux;
-                appostzp = sign(w(paux,2))* max(abs(appostzp), abs(w(paux,2)));
+            % Use the outer slope of a notch and retain the larger magnitude.
+            peakOffsets = search.modulusMaxima( ...
+                w(postSlope + 1:min(size(w, 1), postSlope + round(postNotchWindow * fs)), 2), ...
+                2, outerPostFraction * maxSlope, sign(w(postSlope, 2)));
+            if ~isempty(peakOffsets)
+                peakOffsets = postSlope + peakOffsets(end);
+                postSlope = peakOffsets;
+                postValue = sign(w(peakOffsets, 2)) * max(abs(postValue), abs(w(peakOffsets, 2)));
             end
 
-            if isempty(ppostzp) || appostzp < 0 || abs(appostzp) < umbral1p*maxSlope
-                zp=[];   % forget it and zp
+            if isempty(postSlope) || postValue < 0 || abs(postValue) < postFraction * maxSlope
+                postCrossing = [];
             end
-            if ~isempty(zp)
-                ind = search.zeroCrossing(w(ppostzp+1:min(size(w,1),ppostzp+round(secondPostCrossingWindow*(fs))),1));
-                zpp = ppostzp + ind;
-                if ~isempty(zpp)   % and next peak after zero crossing
-                    paux= search.modulusMaxima(w(zpp:min(size(w,1),zpp+round(peakAfterSecondCrossingWindow*(fs))),2),2,0,-1);
-                    if paux
-                        ppostzpp = zpp + paux(1)-1;
+            if ~isempty(postCrossing)
+                crossing = ...
+                    search.zeroCrossing(w(postSlope + 1:min(size(w, 1), postSlope + round(secondPostCrossingWindow * fs)), 1));
+                outerPostCrossing = postSlope + crossing;
+                if ~isempty(outerPostCrossing)   % and next peak after zero crossing
+                    peakOffsets = search.modulusMaxima( ...
+                        w(outerPostCrossing:min(size(w, 1), outerPostCrossing + round(peakAfterSecondCrossingWindow * fs)), 2), ...
+                        2, 0, -1);
+                    if peakOffsets
+                        outerPostSlope = outerPostCrossing + peakOffsets(1) - 1;
                     else
-                        ppostzpp = [];
+                        outerPostSlope = [];
                     end
 
-                    appostzpp = w(ppostzpp,2);
-                    if isempty(ppostzpp) || appostzpp > 0 || abs(appostzpp) < umbral2p*maxSlope
-                        zpp=[];
+                    outerPostValue = w(outerPostSlope, 2);
+                    if isempty(outerPostSlope) || outerPostValue > 0 || abs(outerPostValue) < outerPostFraction * maxSlope
+                        outerPostCrossing = [];
                     end
                 end
             end
         end
 
-        if (isempty(zaa))& (qrs-za)>round(farza*(fs))
-            za = [];   % If first zero in the wavelet before qrs is too far from QRS
-        end   % forget it
-
-        if ~isempty(zaa) & (za - zaa)>round( farzaa*(fs))
-            zaa=[];   % If zaa is too far from za, forget it
+        % Reject isolated crossings too far from the main mark or their neighbour.
+        if (isempty(outerPreCrossing)) & (qrs - preCrossing) > round(maxPreDelay * fs)
+            preCrossing = [];
         end
 
-        if isempty(zpp) & (zp-qrs)>round(farzp*(fs))
-            zp = [];   % If zp is too far from qrs, forget it
-        end
-        if ~isempty(zpp) & (zpp-zp)>round(farzpp*(fs))
-            zpp = [];
+        if ~isempty(outerPreCrossing) & (preCrossing - outerPreCrossing) > round( maxPreSpacing * fs)
+            outerPreCrossing = [];
         end
 
-        % wave label asignation
-        if isempty(za)
-            R=qrs; S=zp; Rprima=zpp;   % RSR' or RS or R
+        if isempty(outerPostCrossing) & (postCrossing - qrs) > round(maxPostDelay * fs)
+            postCrossing = [];
+        end
+        if ~isempty(outerPostCrossing) & (outerPostCrossing - postCrossing) > round(maxPostSpacing * fs)
+            outerPostCrossing = [];
+        end
 
-        elseif isempty(zp)
-            if ~isempty(zaa)
-                R=zaa; S=za; Rprima = qrs;   % RSR'
+        % Label the deflections around a positive main wave.
+        if isempty(preCrossing)
+            R = qrs; S = postCrossing; rPrime = outerPostCrossing;   % RSR' or RS or R
+
+        elseif isempty(postCrossing)
+            if ~isempty(outerPreCrossing)
+                R = outerPreCrossing; S = preCrossing; rPrime = qrs;   % RSR'
             else
-                Q=za; R=qrs;   % QR
+                Q = preCrossing; R = qrs;   % QR
             end
         else
-            if (~isempty(zpp))&&(~isempty(zaa))
-                if (abs(apantzaa)>abs(appostzpp))   % Forget the smaller of the two extreme waves
-                    zpp=[];
+            if (~isempty(outerPostCrossing)) && (~isempty(outerPreCrossing))
+                if (abs(outerPreValue) > abs(outerPostValue))   % Discard the weaker outer wave.
+                    outerPostCrossing = [];
                 else
-                    zaa=[];
+                    outerPreCrossing = [];
                 end
             end
             % Now there are no more than 4 possible waves
-            if ~isempty(zpp)&&(isempty(zaa))
-                if abs(appostzpp)>abs(apantza)
-                    R = qrs; S = zp; Rprima = zpp;   % RSR'
+            if ~isempty(outerPostCrossing) && (isempty(outerPreCrossing))
+                if abs(outerPostValue) > abs(preValue)
+                    R = qrs; S = postCrossing; rPrime = outerPostCrossing;   % RSR'
                 else
-                    Q = za; R = qrs; S=zp;   % QRS
+                    Q = preCrossing; R = qrs; S = postCrossing;   % QRS
                 end
-            elseif ~isempty(zaa)&& isempty(zpp)
-                if abs(apantzaa)>abs(appostzp)   % ...
-                    R=zaa; S=za; Rprima=qrs;   % RSR'
+            elseif ~isempty(outerPreCrossing) && isempty(outerPostCrossing)
+                if abs(outerPreValue) > abs(postValue)
+                    R = outerPreCrossing; S = preCrossing; rPrime = qrs;   % RSR'
                 else
-                    Q=za; R=qrs; S=zp;   % QRS
+                    Q = preCrossing; R = qrs; S = postCrossing;   % QRS
                 end
-            elseif za~=qrs && zp~=qrs
-                Q=za; R=qrs; S=zp;   % QRS
-            else   % MAR06;2012
-                if za==qrs   % strange case R==Q???
-                  if apantza<0
-                     Q=za; R=zp;
+            elseif preCrossing ~= qrs && postCrossing ~= qrs
+                Q = preCrossing; R = qrs; S = postCrossing;   % QRS
+            else
+                if preCrossing == qrs
+                  if preValue < 0
+                     Q = preCrossing; R = postCrossing;
                   else
-                     R=za; S=zp;
+                     R = preCrossing; S = postCrossing;
                   end
                 else
-                    if appostzp<0
-                        R=qrs; S=zp;
+                    if postValue < 0
+                        R = qrs; S = postCrossing;
                     else
-                        Q=qrs; R=zp;
+                        Q = qrs; R = postCrossing;
                     end
                 end
             end
 
         end
-        % We begin again in case the qrs peak is negative: the process is similar
+        % For a negative main wave, reverse the expected slope signs.
     else   % Negative QRS: Qrs qrS QS
 
-        ind = search.zeroCrossing(flipud(w(max(1,pa-round(preCrossingWindow*(fs))):pa-1,1)));
-        za = pa -ind;   % previous zero. za: zero anterior
-        if ~isempty(za)
-            paux= search.modulusMaxima(flipud(w(max(1,za-round(peakBeforeCrossingWindow*(fs))):za,2)),2,0,+1);
-            if paux
-                pantza = za - paux(1)+1;
+        crossing = ...
+            search.zeroCrossing(flipud(w(max(1, leftSlope - round(preCrossingWindow * fs)):leftSlope - 1, 1)));
+        preCrossing = leftSlope - crossing;
+        if ~isempty(preCrossing)
+            peakOffsets = search.modulusMaxima( ...
+                flipud(w(max(1, preCrossing - round(peakBeforeCrossingWindow * fs)):preCrossing, 2)), ...
+                2, 0, +1);
+            if peakOffsets
+                preSlope = preCrossing - peakOffsets(1) + 1;
             else
-                pantza = [];
+                preSlope = [];
             end
-            apantza = w(pantza,2);
+            preValue = w(preSlope, 2);
 
-            %  Protection against waves with cracks
-            % 0.05 why, when it was changed?
-            paux =search.modulusMaxima(flipud(w(max(1,pantza-round(preNotchWindow*(fs))):pantza-1,2)),2,umbral2a*maxSlope,sign(w(pantza,2)));
-            if ~isempty(paux)
-                paux = pantza -paux(end);
-                pantza = paux;
-                apantza = sign(w(paux,2))*max(abs(apantza), abs(w(paux,2)));
+            % Check for a notch on the preceding slope.
+            peakOffsets = search.modulusMaxima( ...
+                flipud(w(max(1, preSlope - round(preNotchWindow * fs)):preSlope - 1, 2)), ...
+                2, outerPreFraction * maxSlope, sign(w(preSlope, 2)));
+            if ~isempty(peakOffsets)
+                peakOffsets = preSlope - peakOffsets(end);
+                preSlope = peakOffsets;
+                preValue = sign(w(peakOffsets, 2)) * max(abs(preValue), abs(w(peakOffsets, 2)));
             end
 
-            if isempty(pantza) || apantza < 0 || abs(apantza) < umbral1a*maxSlope
-                za = [];
+            if isempty(preSlope) || preValue < 0 || abs(preValue) < preFraction * maxSlope
+                preCrossing = [];
             end
-            if ~isempty(za)
+            if ~isempty(preCrossing)
 
-                ind = search.zeroCrossing(flipud(w(max(1,pantza-round(secondPreCrossingWindow*(fs))):pantza-1,1)));
-                zaa = pantza-ind;
-                if ~isempty(zaa)
-                    paux= search.modulusMaxima(flipud(w(max(1,zaa-round(peakBeforeSecondCrossingWindow*(fs))):zaa,2)),2,0,-1);
-                    if paux
-                        pantzaa = zaa - paux(1)+1;
+                crossing = ...
+                    search.zeroCrossing(flipud(w(max(1, preSlope - round(secondPreCrossingWindow * fs)):preSlope - 1, 1)));
+                outerPreCrossing = preSlope - crossing;
+                if ~isempty(outerPreCrossing)
+                    peakOffsets = search.modulusMaxima( ...
+                        flipud(w(max(1, outerPreCrossing - round(peakBeforeSecondCrossingWindow * fs)):outerPreCrossing, 2)), ...
+                        2, 0, -1);
+                    if peakOffsets
+                        outerPreSlope = outerPreCrossing - peakOffsets(1) + 1;
                     else
-                        pantzaa = [];
+                        outerPreSlope = [];
                     end
-                    apantzaa = w(pantzaa,2);
+                    outerPreValue = w(outerPreSlope, 2);
 
-                    if isempty(pantzaa) || apantzaa > 0 || abs(apantzaa) < umbral2a*maxSlope
-                        zaa=[];
+                    if isempty(outerPreSlope) || outerPreValue > 0 || abs(outerPreValue) < outerPreFraction * maxSlope
+                        outerPreCrossing = [];
                     end
                 end
             end
         end
 
-        ind = search.zeroCrossing(w(pp+1:min(size(w,1),pp+round(postCrossingWindow*(fs))),2));
-        if ~isempty(pp) && ~isempty(ind)
-        zp = pp + ind;
+        % For a negative main wave, locate subsequent crossings on scale 2.
+        crossing = ...
+            search.zeroCrossing(w(rightSlope + 1:min(size(w, 1), rightSlope + round(postCrossingWindow * fs)), 2));
+        if ~isempty(rightSlope) && ~isempty(crossing)
+        postCrossing = rightSlope + crossing;
         end
 
-        if ~isempty(zp)
-            paux= search.modulusMaxima(w(zp:min(size(w,1),zp+round(peakAfterCrossingWindow*(fs))),2),2,0,-1);
-            if paux
-                ppostzp = zp + paux(1)-1;
+        if ~isempty(postCrossing)
+            peakOffsets = search.modulusMaxima( ...
+                w(postCrossing:min(size(w, 1), postCrossing + round(peakAfterCrossingWindow * fs)), 2), ...
+                2, 0, -1);
+            if peakOffsets
+                postSlope = postCrossing + peakOffsets(1) - 1;
             else
-                ppostzp = [];
+                postSlope = [];
             end
-            appostzp = w(ppostzp,2);
+            postValue = w(postSlope, 2);
 
-            %  Protection against waves with cracks
-            paux =search.modulusMaxima(w(ppostzp+1:min(size(w,1),ppostzp+round(postNotchWindow*(fs))),2),2,umbral2p*maxSlope,sign(w(ppostzp,2)));   % note: this search is not limited to the current beat
-            if ~isempty(paux)
-                paux = ppostzp + paux(end);
-                ppostzp = paux;
-                appostzp = sign(w(paux,2))*max(abs(appostzp), abs(w(paux,2)));
+            % Check for a notch on the following slope.
+
+            % This notch search can extend beyond the current beat.
+            peakOffsets = search.modulusMaxima( ...
+                w(postSlope + 1:min(size(w, 1), postSlope + round(postNotchWindow * fs)), 2), ...
+                2, outerPostFraction * maxSlope, sign(w(postSlope, 2)));
+            if ~isempty(peakOffsets)
+                peakOffsets = postSlope + peakOffsets(end);
+                postSlope = peakOffsets;
+                postValue = sign(w(peakOffsets, 2)) * max(abs(postValue), abs(w(peakOffsets, 2)));
             end
 
-            if isempty(ppostzp) || appostzp > 0 || abs(appostzp) < umbral1p*maxSlope
-                zp=[];
+            if isempty(postSlope) || postValue > 0 || abs(postValue) < postFraction * maxSlope
+                postCrossing = [];
             end
-            if ~isempty(zp)
-                ind = search.zeroCrossing(w(ppostzp+1:min(size(w,1),ppostzp+round(secondPostCrossingWindow*(fs))),2));
-                zpp = ppostzp + ind;
-                if ~isempty(zpp)
-                    paux= search.modulusMaxima(w(zpp:min(size(w,1),zpp+round(peakAfterSecondCrossingWindow*(fs))),2),2,0,+1);
-                    if paux
-                        ppostzpp = zpp + paux(1)-1;
+            if ~isempty(postCrossing)
+                crossing = ...
+                    search.zeroCrossing(w(postSlope + 1:min(size(w, 1), postSlope + round(secondPostCrossingWindow * fs)), 2));
+                outerPostCrossing = postSlope + crossing;
+                if ~isempty(outerPostCrossing)
+                    peakOffsets = search.modulusMaxima( ...
+                        w(outerPostCrossing:min(size(w, 1), outerPostCrossing + round(peakAfterSecondCrossingWindow * fs)), 2), ...
+                        2, 0, +1);
+                    if peakOffsets
+                        outerPostSlope = outerPostCrossing + peakOffsets(1) - 1;
                     else
-                        ppostzpp = [];
+                        outerPostSlope = [];
                     end
 
-                    appostzpp = w(ppostzpp,2);
-                    if isempty(ppostzpp) || appostzpp < 0 || abs(appostzpp) < umbral2p*maxSlope
-                        zpp=[];
+                    outerPostValue = w(outerPostSlope, 2);
+                    if isempty(outerPostSlope) || outerPostValue < 0 || abs(outerPostValue) < outerPostFraction * maxSlope
+                        outerPostCrossing = [];
                     end
                 end
             end
         end
 
-        if (isempty(zaa)) & (qrs-za)>farza*(fs)
-            za = [];   % first wave too far from qrs: forget it
+        % Reject isolated crossings too far from the main mark or their neighbour.
+        if (isempty(outerPreCrossing)) & (qrs - preCrossing) > maxPreDelay * fs
+            preCrossing = [];
         end
-        if ~isempty(zaa) & (za - zaa)> farzaa*(fs)
-            zaa=[];
-        end
-
-        if isempty(zpp) & (zp-qrs)>farzp*(fs)
-            zp = [];
-        end
-        if ~isempty(zpp) & (zpp-zp)>farzpp*(fs)
-            zpp = [];
+        if ~isempty(outerPreCrossing) & (preCrossing - outerPreCrossing) > maxPreSpacing * fs
+            outerPreCrossing = [];
         end
 
-        % wave label asignation
+        if isempty(outerPostCrossing) & (postCrossing - qrs) > maxPostDelay * fs
+            postCrossing = [];
+        end
+        if ~isempty(outerPostCrossing) & (outerPostCrossing - postCrossing) > maxPostSpacing * fs
+            outerPostCrossing = [];
+        end
 
-        if isempty(za)
-            Q= qrs; R= zp; S=zpp;   % (Q)RS
-            if (isempty(zp) && isempty(zpp))   % no waves before nor after
-                Q=[]; S=qrs; end   % QS complex
-        elseif isempty(zp)
-            Q=zaa; R=za; S=qrs;
+        % Label the deflections around a negative main wave.
+
+        if isempty(preCrossing)
+            Q = qrs; R = postCrossing; S = outerPostCrossing;   % (Q)RS
+            if (isempty(postCrossing) && isempty(outerPostCrossing))   % no waves before nor after
+                Q = []; S = qrs; end   % QS complex
+        elseif isempty(postCrossing)
+            Q = outerPreCrossing; R = preCrossing; S = qrs;
         else
-            if (~isempty(zpp)) && (~isempty(zaa))
-                if (abs(apantzaa)>abs(appostzpp))   % forget the smaller of the extreme waves
-                    zpp=[];
+            if (~isempty(outerPostCrossing)) && (~isempty(outerPreCrossing))
+                if (abs(outerPreValue) > abs(outerPostValue))
+                    outerPostCrossing = [];
                 else
-                    zaa=[];
+                    outerPreCrossing = [];
                 end
             end
             % now there are not more than 4 possible waves
-            if ~isempty(zpp)
-                if abs(appostzpp)>abs(apantza)
-                    Q = qrs; R = zp;S = zpp;   % (Q)RS
+            if ~isempty(outerPostCrossing)
+                if abs(outerPostValue) > abs(preValue)
+                    Q = qrs; R = postCrossing; S = outerPostCrossing;   % (Q)RS
                 else
-                    R = za;   % R(S)R'
+                    R = preCrossing;   % R(S)R'
                     S = qrs;
-                    Rprima = zp;
+                    rPrime = postCrossing;
                 end
-            elseif ~isempty(zaa)
-                if abs(apantzaa)>abs(appostzp)
-                    Q=zaa; R=za; S=qrs;
+            elseif ~isempty(outerPreCrossing)
+                if abs(outerPreValue) > abs(postValue)
+                    Q = outerPreCrossing; R = preCrossing; S = qrs;
                 else
-                    R=za; S=qrs; Rprima=zp;   % R(S)R'
+                    R = preCrossing; S = qrs; rPrime = postCrossing;   % R(S)R'
                 end
             else
-                R=za; S=qrs; Rprima=zp;   % R(S)R'
+                R = preCrossing; S = qrs; rPrime = postCrossing;   % R(S)R'
             end
 
         end
 
     end
 
-    Konset = Kq;   % constants used for onset and offset detection
-    Koffset = Ks;
+    onsetFactor = Kq;   % constants used for onset and offset detection
+    offsetFactor = Ks;
 
     % Identify the first wave in the complex
 
     if ~isempty(Q)
-        firstwave = Q;
+        firstWave = Q;
     elseif ~isempty(R)
-        firstwave =R; Konset=Kron;
+        firstWave = R; onsetFactor = Kron;
     else
-        firstwave = S;
-        Konset = Kron;
+        firstWave = S;
+        onsetFactor = Kron;
     end
 
     % Identify the last wave in the complex
-    if ~isempty(Rprima)
-        lastwave = Rprima; Koffset = Kroff;
+    if ~isempty(rPrime)
+        lastWave = rPrime; offsetFactor = Kroff;
     elseif ~isempty(S)
-        lastwave = S;
+        lastWave = S;
     else
-        lastwave = R;
-        Koffset=Kroff;
+        lastWave = R;
+        offsetFactor = Kroff;
     end
 
     % Trace onset and offset from the slopes of the first and last deflections.
 
-    if (firstwave == qrs)
-        piconset=pa;
-    elseif (firstwave == za)
-        piconset=pantza;
-    elseif (firstwave == zaa)
-        piconset = pantzaa;
+    if (firstWave == qrs)
+        onsetSlope = leftSlope;
+    elseif (firstWave == preCrossing)
+        onsetSlope = preSlope;
+    elseif (firstWave == outerPreCrossing)
+        onsetSlope = outerPreSlope;
     else
         error('Imposible Condition')
     end
 
-    if (lastwave == qrs)
-        picoffset=pp;
-    elseif (lastwave == zp)
-        picoffset=ppostzp;
-    elseif (lastwave == zpp)
-        picoffset = ppostzpp;
+    if (lastWave == qrs)
+        offsetSlope = rightSlope;
+    elseif (lastWave == postCrossing)
+        offsetSlope = postSlope;
+    elseif (lastWave == outerPostCrossing)
+        offsetSlope = outerPostSlope;
     else
         error('Imposible Condition')
     end
 
-    % Application of derivative criteria: onset of QRS
+    % Trace the onset backwards from the first slope.
 
-    % Search onset by means of a threshold in the wavelet related to the amplitude of the wavelet at the peak
-    [qrson, onsetLimit] = search.waveBoundary('onset', piconset, ...
-        w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Konset, p.waveletSupport(:, 2));
+    [qrsOnset, onsetLimit] = search.waveBoundary('onset', onsetSlope, ...
+        w(max(1, onsetSlope - round(qrsOnsetWindow * fs)):onsetSlope, 2), ...
+            onsetFactor, p.waveletSupport(:, 2));
 
-    % Protection of onsets too far from qrs
-    % If qrs onset more than 120 ms before R wave, there is no Q wave.
-    if ~isempty(Q) && ~isempty(firstwave) && firstwave == Q && Q ~= qrs
-        if ((qrs-onsetLimit)>=firstwaverestriction*(fs))||(Q-onsetLimit>=Qwaverestriction*(fs))
-            firstwave = R;
-            if (firstwave == qrs)
-                piconset=pa;
-            elseif (firstwave == za)
-                piconset=pantza;
-            elseif (firstwave == zaa)
-                piconset = pantzaa;
+    % Recheck the morphology if the onset is too far from Q or R.
+    if ~isempty(Q) && ~isempty(firstWave) && firstWave == Q && Q ~= qrs
+        if ((qrs - onsetLimit) >= maxOnsetDelay * fs) || (Q - onsetLimit >= maxQDelay * fs)
+            firstWave = R;
+            if (firstWave == qrs)
+                onsetSlope = leftSlope;
+            elseif (firstWave == preCrossing)
+                onsetSlope = preSlope;
+            elseif (firstWave == outerPreCrossing)
+                onsetSlope = outerPreSlope;
             end
             % New search
-            [qrson, onsetLimit] = search.waveBoundary('onset', piconset, ...
-                w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Kron, p.waveletSupport(:, 2));
+            [qrsOnset, onsetLimit] = search.waveBoundary('onset', onsetSlope, ...
+                w(max(1, onsetSlope - round(qrsOnsetWindow * fs)):onsetSlope, 2), Kron, ...
+                    p.waveletSupport(:, 2));
             Q = [];
         end
     end
 
-    if ~isempty(R) && ~isempty(firstwave) && ~isempty(lastwave) && ...
-            firstwave == R && lastwave ~= R && qrs ~= R
-        if ((qrs-onsetLimit)>firstwaverestriction*(fs))||(R-onsetLimit>=Rwaverestriction*(fs))   % 0.2 0.1
-
+    if ~isempty(R) && ~isempty(firstWave) && ~isempty(lastWave) && ...
+            firstWave == R && lastWave ~= R && qrs ~= R
+        if ((qrs - onsetLimit) > maxOnsetDelay * fs) || (R - onsetLimit >= maxRDelay * fs)
 
             %check qrs morphology
-            if isempty(Rprima)==1
-                firstwave = S;
-                R=[];
-            else   % SRprima -> QR complex
-                R=Rprima;
-                Q=S;
-                S=[];
-                Rprima=[];
-                firstwave = Q;
+            if isempty(rPrime) == 1
+                firstWave = S;
+                R = [];
+            else   % Reclassify S and R prime as Q and R.
+                R = rPrime;
+                Q = S;
+                S = [];
+                rPrime = [];
+                firstWave = Q;
             end
-            if (firstwave == qrs)
-                piconset=pa;
-            elseif (firstwave == za)
-                piconset=pantza;
-            elseif (firstwave == zaa)
-                piconset = pantzaa;
+            if (firstWave == qrs)
+                onsetSlope = leftSlope;
+            elseif (firstWave == preCrossing)
+                onsetSlope = preSlope;
+            elseif (firstWave == outerPreCrossing)
+                onsetSlope = outerPreSlope;
             end
-            qrson = search.waveBoundary('onset', piconset, ...
-                w(max(1,piconset-round(qrsOnsetWindow*(fs))):piconset,2), Ks, p.waveletSupport(:, 2));
+            qrsOnset = search.waveBoundary('onset', onsetSlope, ...
+                w(max(1, onsetSlope - round(qrsOnsetWindow * fs)):onsetSlope, 2), Ks, p.waveletSupport(:, 2));
 
         end
     end
 
-    % Application of derivative criteria: offset of QRS
+    % Trace the offset forwards from the last slope.
 
-    [qrsoff, offsetLimit] = search.waveBoundary('offset', picoffset, ...
-        w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Koffset, p.waveletSupport(:, 2));
+    [qrsOffset, offsetLimit] = search.waveBoundary('offset', offsetSlope, ...
+        w(offsetSlope:min(size(w, 1), offsetSlope + round(qrsOffsetWindow * fs)), 2), ...
+            offsetFactor, p.waveletSupport(:, 2));
 
-    % Protection of offsets too far from qrs
-    % If Rprima offset more than 120 ms after S wave, there is no Rprima wave.
-    if ~isempty(Rprima) && ~isempty(lastwave) && lastwave == Rprima && Rprima ~= qrs
-        if ((offsetLimit-qrs)>Rprimarestriction1*(fs))||(offsetLimit-Rprima>Rprimarestriction2*(fs))
-            lastwave = S;
-            if (lastwave == qrs)
-                picoffset=pp;
-            elseif (lastwave == zp)
-                picoffset=ppostzp;
-            elseif (lastwave == zpp)
-                picoffset = ppostzpp;
+    % Recheck the final deflection if the offset is too far from R prime or S.
+    if ~isempty(rPrime) && ~isempty(lastWave) && lastWave == rPrime && rPrime ~= qrs
+        if ((offsetLimit - qrs) > maxOffsetFromQrs * fs) || (offsetLimit - rPrime > maxOffsetFromRPrime * fs)
+            lastWave = S;
+            if (lastWave == qrs)
+                offsetSlope = rightSlope;
+            elseif (lastWave == postCrossing)
+                offsetSlope = postSlope;
+            elseif (lastWave == outerPostCrossing)
+                offsetSlope = outerPostSlope;
             end
-            [qrsoff, offsetLimit] = search.waveBoundary('offset', picoffset, ...
-                w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Koffset, p.waveletSupport(:, 2));
-            Rprima = [];
+            [qrsOffset, offsetLimit] = search.waveBoundary('offset', offsetSlope, ...
+                w(offsetSlope:min(size(w, 1), offsetSlope + round(qrsOffsetWindow * fs)), 2), ...
+                    offsetFactor, p.waveletSupport(:, 2));
+            rPrime = [];
         end
     end
-    if ~isempty(S) && ~isempty(lastwave) && ~isempty(firstwave) && ...
-            lastwave == S && firstwave ~= S && S ~= qrs
-        if ((offsetLimit-qrs)>Srestriction1*(fs))||(offsetLimit-S>Srestriction2*(fs))
-            lastwave = R;
-            if (lastwave == qrs)
-                picoffset=pp;
-            elseif (lastwave == zp)
-                picoffset=ppostzp;
-            elseif (lastwave == zpp)
-                picoffset = ppostzpp;
+    if ~isempty(S) && ~isempty(lastWave) && ~isempty(firstWave) && ...
+            lastWave == S && firstWave ~= S && S ~= qrs
+        if ((offsetLimit - qrs) > maxSEndFromQrs * fs) || (offsetLimit - S > maxSEndFromS * fs)
+            lastWave = R;
+            if (lastWave == qrs)
+                offsetSlope = rightSlope;
+            elseif (lastWave == postCrossing)
+                offsetSlope = postSlope;
+            elseif (lastWave == outerPostCrossing)
+                offsetSlope = outerPostSlope;
             end
-            qrsoff = search.waveBoundary('offset', picoffset, ...
-                w(picoffset:min(size(w,1),picoffset+round(qrsOffsetWindow*(fs))),2), Kroff, p.waveletSupport(:, 2));
+            qrsOffset = search.waveBoundary('offset', offsetSlope, ...
+                w(offsetSlope:min(size(w, 1), offsetSlope + round(qrsOffsetWindow * fs)), 2), Kroff, p.waveletSupport(:, 2));
             S = [];
         end
     end
 
-    if ~isempty(piconset)
-        onsetPeaks(i) = piconset;
+    if ~isempty(onsetSlope)
+        onsetPeaks(i) = onsetSlope;
     end
 
-    %  Filling the structs of positions
-    if isempty(qrson), qrson = NaN;  end
-    if isempty(qrsoff), qrsoff = NaN; end
-    if isempty(R), R=NaN; end
-    if isempty(S), S=NaN; end
-    if isempty(Q), Q=NaN; end
-    if isempty(Rprima), Rprima=NaN; end
+    % Keep one entry per beat, including missing deflections.
+    if isempty(qrsOnset), qrsOnset = NaN;  end
+    if isempty(qrsOffset), qrsOffset = NaN; end
+    if isempty(R), R = NaN; end
+    if isempty(S), S = NaN; end
+    if isempty(Q), Q = NaN; end
+    if isempty(rPrime), rPrime = NaN; end
 
-    pos.QRSon(i)= qrson;
-    pos.Q(i) = Q;
-    pos.R(i) = R;
-    pos.S(i) = S;
-    pos.Rprima(i) = Rprima;
-    pos.QRSoff(i) = qrsoff;
+    blockMarks.QRSon(i) = qrsOnset;
+    blockMarks.Q(i) = Q;
+    blockMarks.R(i) = R;
+    blockMarks.S(i) = S;
+    blockMarks.Rprima(i) = rPrime;
+    blockMarks.QRSoff(i) = qrsOffset;
 
 end
 
 if ~isempty(beatRange)
-    position.QRSon(beatRange(1):beatRange(2)) = pos.QRSon+recordSamples(1)-1;
-    position.Q(beatRange(1):beatRange(2)) = pos.Q+recordSamples(1)-1;
-    position.R(beatRange(1):beatRange(2)) = pos.R+recordSamples(1)-1;
-    position.S(beatRange(1):beatRange(2)) = pos.S+recordSamples(1)-1;
-    position.Rprima(beatRange(1):beatRange(2)) = pos.Rprima+recordSamples(1)-1;
-    position.QRSoff(beatRange(1):beatRange(2)) = pos.QRSoff+recordSamples(1)-1;
+    position.QRSon(beatRange(1):beatRange(2)) = blockMarks.QRSon + recordSamples(1) - 1;
+    position.Q(beatRange(1):beatRange(2)) = blockMarks.Q + recordSamples(1) - 1;
+    position.R(beatRange(1):beatRange(2)) = blockMarks.R + recordSamples(1) - 1;
+    position.S(beatRange(1):beatRange(2)) = blockMarks.S + recordSamples(1) - 1;
+    position.Rprima(beatRange(1):beatRange(2)) = blockMarks.Rprima + recordSamples(1) - 1;
+    position.QRSoff(beatRange(1):beatRange(2)) = blockMarks.QRSoff + recordSamples(1) - 1;
 end
 end

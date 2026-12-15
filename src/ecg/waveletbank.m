@@ -27,34 +27,38 @@ validateattributes(fs, {'numeric'}, {'real', 'scalar', 'finite', 'positive'}, mf
 fs = double(fs);
 
 % Build the equivalent quadratic-spline FIR at each dyadic scale.
-h = [1 3 3 1]/8;
-g = [2 -2];
-lowpass = 1;
+smoothingTaps = [1 3 3 1] / 8;
+differenceTaps = [2 -2];
+accumulatedLowpass = 1;
 coefficients = cell(1, 5);
 for scale = 1:5
-    spacing = 2^(scale-1);
+    spacing = 2^(scale - 1);
     difference = zeros(1, spacing + 1);
-    difference(1:spacing:end) = g;
-    reference = conv(lowpass, difference).';
+    difference(1:spacing:end) = differenceTaps;
+    reference = conv(accumulatedLowpass, difference).';
+
     if fs == 250
         coefficients{scale} = reference;
     else
         coefficients{scale} = resampleScale(reference, fs);
     end
+
+    % The next scale includes the smoothing from all finer scales.
     if scale < 5
-        smoothing = zeros(1, 3*spacing + 1);
-        smoothing(1:spacing:end) = h;
-        lowpass = conv(lowpass, smoothing);
+        smoothing = zeros(1, 3 * spacing + 1);
+        smoothing(1:spacing:end) = smoothingTaps;
+        accumulatedLowpass = conv(accumulatedLowpass, smoothing);
     end
 end
 
+% Alignment delays and excerpt overlaps are in ECG samples.
 lengths = cellfun(@numel, coefficients);
-delays = floor((lengths - 1)/2);
+delays = floor((lengths - 1) / 2);
 bank = struct('fs', fs, 'coefficients', {coefficients}, 'lengths', lengths, ...
     'delays', delays, 'begoverlap', fs, 'endoverlap', fs);
 if fs == 250
     % Preserve the reference transform's original excerpt boundaries.
-    bank.begoverlap = lengths(5) + 2*fs;
+    bank.begoverlap = lengths(5) + 2 * fs;
     bank.endoverlap = delays(5);
 end
 end
@@ -73,26 +77,32 @@ function coefficients = resampleScale(reference, fs)
 halfLength = 10;
 beta = 5;
 referenceLength = numel(reference);
-padding = halfLength + 2;
-intermediate = resample([zeros(padding,1); reference; zeros(padding,1)], ...
-    2, 1, halfLength, beta);
-center = 2*padding + referenceLength;  % One-based index on the 500 Hz grid.
-radius = referenceLength - 1 + 2*halfLength;
+
+% At 500 Hz the center of the even-length reference falls on a sample.
+referencePadding = zeros(halfLength + 2, 1);
+paddedReference = [referencePadding; reference; referencePadding];
+intermediate = resample(paddedReference, 2, 1, halfLength, beta);
+center = 2 * numel(referencePadding) + referenceLength;
+radius = referenceLength - 1 + 2 * halfLength;
 intermediate = intermediate(center + (-radius:radius));
 
-% Align the center with the output grid and retain both antialiasing tails.
-[up, down] = rat(fs/500);
-margin = ceil(halfLength*max(1, down/up)) + 2;
-centerOffset = down*ceil((radius + margin)/down);
+% Align the center with the ECG grid and retain both antialiasing tails.
+[up, down] = rat(fs / 500);
+margin = ceil(halfLength * max(1, down / up)) + 2;
+centerOffset = down * ceil((radius + margin) / down);
 padding = zeros(centerOffset - radius, 1);
 adapted = resample([padding; intermediate; padding], up, down, halfLength, beta);
-outputRadius = ceil(radius*up/down + halfLength*max(1, up/down));
-lags = (-outputRadius:outputRadius).';
-coefficients = adapted(1 + (centerOffset/down)*up + lags);
-coefficients = (coefficients - flipud(coefficients))/2;
 
-% The first moment fixes the differentiator slope in physical frequency.
-referenceLags = (0:referenceLength-1).' - (referenceLength-1)/2;
-targetMoment = (fs/250)*sum(reference.*referenceLags);
-coefficients = coefficients * (targetMoment/sum(coefficients.*lags));
+% Extract equal numbers of samples on both sides and enforce antisymmetry.
+outputCenter = 1 + (centerOffset / down) * up;
+outputRadius = ceil(radius * up / down + halfLength * max(1, up / down));
+outputLags = (-outputRadius:outputRadius).';
+coefficients = adapted(outputCenter + outputLags);
+coefficients = (coefficients - flipud(coefficients)) / 2;
+
+% Match the differentiator slope near zero frequency via the first moment.
+referenceLags = (0:referenceLength-1).' - (referenceLength - 1) / 2;
+targetMoment = (fs / 250) * sum(reference .* referenceLags);
+outputMoment = sum(coefficients .* outputLags);
+coefficients = coefficients * (targetMoment / outputMoment);
 end

@@ -42,7 +42,6 @@ function fiducials = wavedel(ecg, fs, beatTimes, varargin)
 %
 %   See also WAVEDET, WAVELETBANK, PANTOMPKINS
 
-
 narginchk(3, 8);
 nargoutchk(0, 1);
 
@@ -265,88 +264,83 @@ end
 
 
 %% REFINEQRS
-function q = refineQrs(qrs, w, fs, p)
+function refined = refineQrs(qrs, w, fs, p)
 % REFINEQRS Locate the main QRS wavelet zero crossing near each supplied mark.
 %
-%   Q = REFINEQRS(QRS, W, FS, P) pairs opposite slopes on scale 3, follows
+%   REFINED = REFINEQRS(QRS, W, FS, P) pairs opposite slopes on scale 3, follows
 %   them to scales 2 and 1, and selects the first crossing on scale 1. If
 %   a candidate fails, keep the supplied sample. W is aligned with QRS.
 
 search = waveletSearch();
 qrs = double(qrs(:));
-n = numel(qrs);
-N = size(w, 1);
-q = qrs;
-
+numMarks = numel(qrs);
+numSamples = size(w, 1);
+refined = qrs;
 
 halfWindow = round(p.refinementHalfWindow * fs);
 crossingWindow = ceil(p.timelapthr * fs);
 searchRadius = ceil(p.nghbhd * fs);
 
-for k = 1:n
-    a = max(1, qrs(k) - halfWindow);
-    b = min(N, qrs(k) + halfWindow);
-    if b - a < 2
-
+for k = 1:numMarks
+    windowStart = max(1, qrs(k) - halfWindow);
+    windowEnd = min(numSamples, qrs(k) + halfWindow);
+    if windowEnd - windowStart < 2
         continue
     end
     % Pair the strongest scale-3 slope with a nearby slope of opposite sign.
-    seg = w(a:b, 3);
-    ext = search.modulusMaxima(seg, 2, 0, 0);               % modulus maxima at scale 2^3
-    ext = ext(~isnan(seg(ext)));
-    if numel(ext) < 2
-
+    segment = w(windowStart:windowEnd, 3);
+    peaks = search.modulusMaxima(segment, 2, 0, 0);
+    peaks = peaks(~isnan(segment(peaks)));
+    if numel(peaks) < 2
         continue
     end
-    ext = ext + a - 1;                        % record samples
-    [~, i1] = max(abs(w(ext, 3)));
-    e1 = ext(i1);
-    s1 = sign(w(e1, 3));
-    partners = ext(sign(w(ext, 3)) == -s1 & abs(ext - e1) <= crossingWindow);
+    peaks = peaks + windowStart - 1;
+    [~, peakIndex] = max(abs(w(peaks, 3)));
+    mainPeak = peaks(peakIndex);
+    mainSign = sign(w(mainPeak, 3));
+    partners = peaks(sign(w(peaks, 3)) == -mainSign & abs(peaks - mainPeak) <= crossingWindow);
     if isempty(partners)
-
         continue
     end
-    [~, i2] = max(abs(w(partners, 3)));
-    pair = sort([e1, partners(i2)]);
+    [~, partnerIndex] = max(abs(w(partners, 3)));
+    pair = sort([mainPeak, partners(partnerIndex)]);
 
     % Follow both slopes to scale 1 and locate their zero crossing.
-    m1 = zeros(1, 2);
+    scale1Peaks = zeros(1, 2);
     for j = 1:2
-        s = sign(w(pair(j), 3));
-        m2 = follow(w, 2, pair(j), s, searchRadius);
-        m1(j) = follow(w, 1, m2, s, searchRadius);
+        polarity = sign(w(pair(j), 3));
+        scale2Peak = follow(w, 2, pair(j), polarity, searchRadius);
+        scale1Peaks(j) = follow(w, 1, scale2Peak, polarity, searchRadius);
     end
-    if m1(2) <= m1(1)
-
+    if scale1Peaks(2) <= scale1Peaks(1)
         continue
     end
-    z = search.zeroCrossing(w(m1(1):min(m1(1) + crossingWindow, N), 1));
-    if isempty(z) || isnan(w(m1(1), 1))
-
+    crossing = search.zeroCrossing(w(scale1Peaks(1):min(scale1Peaks(1) + crossingWindow, numSamples), 1));
+    if isempty(crossing) || isnan(w(scale1Peaks(1), 1))
         continue
     end
-    q(k) = z + m1(1) - 1;
+    refined(k) = crossing + scale1Peaks(1) - 1;
 end
 end
+
 
 %% FOLLOW
-function m = follow(w, scale, pos, s, searchRadius)
+function peak = follow(w, scale, center, polarity, searchRadius)
 % FOLLOW Track a modulus maximum to the next finer wavelet scale.
 %
-%   M = FOLLOW(W, SCALE, POS, S, SEARCHRADIUS) selects the strongest maximum
-%   of sign S on SCALE within POS +/- SEARCHRADIUS, retaining POS if absent.
+%   PEAK = FOLLOW(W, SCALE, CENTER, POLARITY, SEARCHRADIUS) selects the strongest maximum
+%   of the given POLARITY within SEARCHRADIUS of CENTER. Keep CENTER if absent.
 search = waveletSearch();
-a = max(1, pos - searchRadius);
-b = min(size(w, 1), pos + searchRadius);
-seg = w(a:b, scale);
-c = search.modulusMaxima(seg, 2, 0, s);
-c = c(~isnan(seg(c)));
-if isempty(c)
-    m = pos;
+windowStart = max(1, center - searchRadius);
+windowEnd = min(size(w, 1), center + searchRadius);
+segment = w(windowStart:windowEnd, scale);
+peaks = search.modulusMaxima(segment, 2, 0, polarity);
+peaks = peaks(~isnan(segment(peaks)));
+if isempty(peaks)
+    peak = center;
 else
-    [~, i] = max(abs(seg(c)));
-    m = c(i) + a - 1;
+    [~, peakIndex] = max(abs(segment(peaks)));
+    peak = peaks(peakIndex) + windowStart - 1;
 end
 end
 
@@ -368,7 +362,7 @@ function position = delineateTWaves(recordSamples, blockQrs, position, w, refere
 %     2. Largest positive and negative modulus maxima of W(:,scale) in the
 %        window. There is a T wave if one of them exceeds tDetectionFraction times
 %        the RMS of W(:,scale) in the RR and the window is longer than
-%        minTWindow; otherwise the same is tried at scale2 (delineateFallbackTWave).
+%        minTWindow; otherwise the same is tried at fallbackScale (delineateFallbackTWave).
 %     3. Opposite maxima before/after the main one are significant if
 %        larger than secondaryPeakFraction times it and closer than maxTPeakSeparation;
 %        if both exist, the smaller is dropped unless larger than
@@ -387,308 +381,307 @@ search = waveletSearch();
 fs = p.freq;
 
 % Window limits, amplitude thresholds and scales for the T-wave search.
-Kton=p.Kton;
-Ktoff=p.Ktoff;
+Kton = p.Kton;
+Ktoff = p.Ktoff;
 tDetectionFraction = p.tDetectionFraction;
 secondaryPeakFraction = p.secondaryPeakFraction;
-minRrRatio=p.minRrRatio;
-maxRrRatio=p.maxRrRatio;
-rrWeights=p.rrWeights;
-minTDelayAfterQrs= p.minTDelayAfterQrs;
-minTDelayAfterS=p.minTDelayAfterS;
-tMarginBeforeNextQrs=p.tMarginBeforeNextQrs;
-tWindowEndFactor= p.tWindowEndFactor;
-scale=p.scale;
-scale2=p.scale2;
-crossingScale=p.crossingScale;
-minTWindow=p.minTWindow;   % sec
-maxTPeakSeparation= p.maxTPeakSeparation;   % sec
-biphasicTFactor=p.biphasicTFactor;   % extra criteria
-tBoundaryWindow=p.tBoundaryWindow;
+minRrRatio = p.minRrRatio;
+maxRrRatio = p.maxRrRatio;
+rrWeights = p.rrWeights;
+minTDelayAfterQrs = p.minTDelayAfterQrs;
+minTDelayAfterS = p.minTDelayAfterS;
+tMarginBeforeNextQrs = p.tMarginBeforeNextQrs;
+tWindowEndFactor = p.tWindowEndFactor;
+scale = p.scale;
+fallbackScale = p.scale2;
+crossingScale = p.crossingScale;
+minTWindow = p.minTWindow;   % sec
+maxTPeakSeparation = p.maxTPeakSeparation;   % sec
+biphasicTFactor = p.biphasicTFactor;
+tBoundaryWindow = p.tBoundaryWindow;
 
 % Seed the RR estimate from this excerpt or the previous detected beats.
-if length(blockQrs)>1
-    previousRr = blockQrs(2)-blockQrs(1);
+if length(blockQrs) > 1
+    previousRr = blockQrs(2) - blockQrs(1);
 else
-    detectedBeats=find(position.qrs~=0);
-    if length(detectedBeats)>1
-        previousRr= diff(position.qrs(detectedBeats(end-1):detectedBeats(end)));
+    detectedBeats = find(position.qrs ~= 0);
+    if length(detectedBeats) > 1
+        previousRr = diff(position.qrs(detectedBeats(end - 1):detectedBeats(end)));
     else
-        previousRr=fs;
+        previousRr = fs;
     end
 end
 
-% for the case in which the first RR is very wrong
-if previousRr<minRrRatio*fs || previousRr>maxRrRatio*fs
-    previousRr=minRrRatio*fs;
+% Use the minimum RR when the initial estimate is outside the accepted range.
+if previousRr < minRrRatio * fs || previousRr > maxRrRatio * fs
+    previousRr = minRrRatio * fs;
 end
 
-T = []; Tprima=[]; onsetSlope=[]; offsetSlope=[]; Ton=[]; Toff=[];
+T = []; tPrime = []; onsetSlope = []; offsetSlope = []; Ton = []; Toff = [];
 
-for i = 1:length(blockQrs)   % For each beat
+for i = 1:length(blockQrs)
     % Adapt the T-wave window to the recent RR interval and nearby QRS marks.
-    if (i>1)
-        if (maxRrRatio*previousRr>(blockQrs(i)-blockQrs(i-1)))&&(blockQrs(i)-blockQrs(i-1)>minRrRatio*previousRr)
-            smoothedRr = rrWeights(1)*previousRr + rrWeights(2)*(blockQrs(i)-blockQrs(i-1));   % Exponentially averaged RR new value
+    if (i > 1)
+        if (maxRrRatio * previousRr > (blockQrs(i) - blockQrs(i - 1))) ...
+            && (blockQrs(i) - blockQrs(i - 1) > minRrRatio * previousRr)
+            smoothedRr = rrWeights(1) * previousRr + rrWeights(2) * (blockQrs(i) - blockQrs(i - 1));
         else
-            smoothedRr = previousRr;   % Exponentially averaged RR old value
+            smoothedRr = previousRr;
         end
     else   % Only for the first in each segment of the ECG
         smoothedRr = previousRr;
     end
-    previousRr = smoothedRr;   % For next segment
-    startOffset = round(minTDelayAfterQrs*fs);
+    previousRr = smoothedRr;
+    startOffset = round(minTDelayAfterQrs * fs);
 
-
-    if ~isempty(position.S(i+beatRange(1)-1))
-        startOffset = max(startOffset, position.S(i+beatRange(1)-1)-recordSamples(1)+1-blockQrs(i)+round(minTDelayAfterS*fs));
+    if ~isempty(position.S(i + beatRange(1) - 1))
+        startOffset = ...
+            max(startOffset, position.S(i + beatRange(1) - 1) - recordSamples(1) + 1 - blockQrs(i) + round(minTDelayAfterS * fs));
     end
 
-    if smoothedRr <= fs && i~=length(blockQrs) && (maxRrRatio*previousRr>(blockQrs(i+1)-blockQrs(i)))&&(blockQrs(i+1)-blockQrs(i)>minRrRatio*previousRr)
-        endOffset = round(tWindowEndFactor*fs);   % End of window
+    if smoothedRr <= fs && i ~= length(blockQrs) ...
+        && (maxRrRatio * previousRr > (blockQrs(i + 1) - blockQrs(i))) && (blockQrs(i + 1) - blockQrs(i) > minRrRatio * previousRr)
+        endOffset = round(tWindowEndFactor * fs);
     else
-        endOffset = round(smoothedRr*tWindowEndFactor);
+        endOffset = round(smoothedRr * tWindowEndFactor);
     end
 
-    if i~=length(blockQrs)
-        endOffset = min(endOffset,blockQrs(i+1)-blockQrs(i)-min(round((blockQrs(i+1)-blockQrs(i))*0.4),round(tMarginBeforeNextQrs*fs)));
-    elseif i~=1
-        endOffset = min(endOffset,blockQrs(i)-blockQrs(i-1)-round(tMarginBeforeNextQrs*fs));
-    elseif length(detectedBeats)>1
-        endOffset = min(endOffset,diff(position.qrs(detectedBeats(end-1):detectedBeats(end)))-round(tMarginBeforeNextQrs*fs));
+    if i ~= length(blockQrs)
+        endOffset = min(endOffset, blockQrs(i + 1) - blockQrs(i) ...
+            - min(round((blockQrs(i + 1) - blockQrs(i))*0.4), round(tMarginBeforeNextQrs * fs)));
+    elseif i ~= 1
+        endOffset = min(endOffset, blockQrs(i) - blockQrs(i - 1) - round(tMarginBeforeNextQrs * fs));
+    elseif length(detectedBeats) > 1
+        endOffset = ...
+            min(endOffset, diff(position.qrs(detectedBeats(end - 1):detectedBeats(end))) - round(tMarginBeforeNextQrs * fs));
     end
 
     % The T-wave window starts after QRS offset when it is available.
-    if isempty(position.QRSoff(i+beatRange(1)-1))   % Should never happen, but...
-        windowStart = min(startOffset + blockQrs(i),length(w));
+    if isempty(position.QRSoff(i + beatRange(1) - 1))   % Should never happen, but...
+        windowStart = min(startOffset + blockQrs(i), length(w));
     else
-        windowStart = min(max(startOffset + blockQrs(i), position.QRSoff(i+beatRange(1)-1)-recordSamples(1)+1+1),length(w));
+        windowStart = ...
+            min(max(startOffset + blockQrs(i), position.QRSoff(i + beatRange(1) - 1) - recordSamples(1) + 1 + 1), length(w));
     end
 
-    windowEnd = max(1,min(endOffset + blockQrs(i),length(w)));
+    windowEnd = max(1, min(endOffset + blockQrs(i), length(w)));
 
     % Positive maxima and negative minima in the window
-    [maxpos, minpos, absmax, absmin] = windowExtrema(w, windowStart, windowEnd, scale);
+    [maxPos, minPos, maxMagnitude, minMagnitude] = windowExtrema(w, windowStart, windowEnd, scale);
 
-    if i<length(blockQrs)
-        referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):blockQrs(i+1),scale).^2));
+    if i < length(blockQrs)
+        referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):blockQrs(i + 1), scale).^2));
     else
-        referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):end,scale).^2));
+        referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):end, scale).^2));
     end
 
-    hasTWave = ((absmax>tDetectionFraction*referenceAmplitude)|(absmin>tDetectionFraction*referenceAmplitude));
+    hasTWave = ...
+        ((maxMagnitude > tDetectionFraction * referenceAmplitude)|(minMagnitude > tDetectionFraction * referenceAmplitude));
     if isempty(hasTWave)
         hasTWave = 0;
     end
 
-    if windowEnd-windowStart<(minTWindow*fs) || isnan(hasTWave)   % window shorter than minTWindow: no T wave
-        hasTWave =0;
+    if windowEnd - windowStart < (minTWindow * fs) || isnan(hasTWave)   % window shorter than minTWindow: no T wave
+        hasTWave = 0;
     end
 
     % The order of the significant slopes determines T polarity and any second peak.
     if hasTWave
-        if absmax >= absmin   % the greatest modulus maximum is the maximum
-            % Now we search the two minima nearest to maxpos, one before and one after
-            minapos = max(search.modulusMaxima(w(windowStart+1:maxpos-1,scale),2,0,-1));
-            minapos = windowStart + minapos;   % Position of the negative minimum before the maximum
-            if isempty(minapos) && (maxpos ~= windowStart) && (w(windowStart,scale)<0)
-                minapos = windowStart;   % If no local minimum before the maximum, take the first sample
+        if maxMagnitude >= minMagnitude
+            % Find the nearest minimum on each side of the dominant maximum.
+            minBefore = max(search.modulusMaxima(w(windowStart + 1:maxPos - 1, scale), 2, 0, -1));
+            minBefore = windowStart + minBefore;
+            if isempty(minBefore) && (maxPos ~= windowStart) && (w(windowStart, scale) < 0)
+                minBefore = windowStart;   % If no local minimum before the maximum, take the first sample
             end
-            minppos = min(search.modulusMaxima(w(maxpos+1:windowEnd,scale),2,0,-1));
-            minppos = maxpos + minppos;   % Position of the positive maximum after the minimum
-            if isempty(minppos) && (maxpos ~= windowEnd) && (w(windowEnd,scale)<0)
-                minppos = windowEnd;   % If no local minimum after the maximum, take the last sample
-            end
-
-            mina = abs(w(minapos,scale));   % Amplitude of minimum before maximum
-            minp = abs(w(minppos,scale));   % Amplitude of minimum after maximum
-
-            if (mina < secondaryPeakFraction*absmax)   % If mina is not big enough
-                mina =[];   % forget it
-
-            elseif (maxpos-minapos>maxTPeakSeparation*fs)   % or if ther are more than maxTPeakSeparation sec to maxpos
-                mina = [];
-            end
-            if (minp < secondaryPeakFraction*absmax)   % If minp is not big enough
-                minp =[];   % forget it
-            elseif (minppos-maxpos>maxTPeakSeparation*fs)   % and also if there are more than maxTPeakSeparation sec to maxpos
-                minp =[];
+            minAfter = min(search.modulusMaxima(w(maxPos + 1:windowEnd, scale), 2, 0, -1));
+            minAfter = maxPos + minAfter;
+            if isempty(minAfter) && (maxPos ~= windowEnd) && (w(windowEnd, scale) < 0)
+                minAfter = windowEnd;   % If no local minimum after the maximum, take the last sample
             end
 
-            if ~isempty(mina) && ~isempty(minp) && ~isnan(mina) && ~isnan(minp)
-                if (mina >= minp)&&(minp < secondaryPeakFraction*absmax*biphasicTFactor)
-                    minp = [];
-                elseif (minp> mina)&&(mina < secondaryPeakFraction*absmax*biphasicTFactor)
-                    mina = [];
+            minBeforeMag = abs(w(minBefore, scale));
+            minAfterMag = abs(w(minAfter, scale));
+
+            if (minBeforeMag < secondaryPeakFraction * maxMagnitude)
+                minBeforeMag = [];
+
+            elseif (maxPos - minBefore > maxTPeakSeparation * fs)   % or if ther are more than maxTPeakSeparation sec to maxPos
+                minBeforeMag = [];
+            end
+            if (minAfterMag < secondaryPeakFraction * maxMagnitude)
+                minAfterMag = [];
+            elseif (minAfter - maxPos > maxTPeakSeparation * fs)
+                minAfterMag = [];
+            end
+
+            % Require stronger evidence for a second T peak than for a single peak.
+            if ~isempty(minBeforeMag) && ~isempty(minAfterMag) && ~isnan(minBeforeMag) && ~isnan(minAfterMag)
+                if (minBeforeMag >= minAfterMag) ...
+                    && (minAfterMag < secondaryPeakFraction * maxMagnitude * biphasicTFactor)
+                    minAfterMag = [];
+                elseif (minAfterMag > minBeforeMag) ...
+                    && (minBeforeMag < secondaryPeakFraction * maxMagnitude * biphasicTFactor)
+                    minBeforeMag = [];
                 end
             end
 
-            % Test which modulus maxima are significative and find zero crossings
-            if isempty(mina)
-                if isempty(minp)
+            % Each significant pair of opposite slopes can define one T peak.
+            if isempty(minBeforeMag)
+                if isempty(minAfterMag)
                     % only upwards T wave
-                    if maxpos - minapos > 2
-                        ind = search.zeroCrossing(flipud(w(minapos:maxpos,crossingScale)));   % Scale crossingScale !!!
-                        T = maxpos - ind +1;   % Zero crossing = T wave position
-                        offsetSlope = maxpos;   % wavelet  peak to detect offset
-                    elseif isempty(minapos)   % If there were no minimum, there is no zero crossing
-                        T = search.adjacentExtremum('before', w(windowStart:maxpos,scale),maxpos);   % Take the minimum at scale scale
+                    if maxPos - minBefore > 2
+                        crossing = search.zeroCrossing(flipud(w(minBefore:maxPos, crossingScale)));
+                        T = maxPos - crossing + 1;
+                        offsetSlope = maxPos;
+                    elseif isempty(minBefore)
+                        T = search.adjacentExtremum('before', w(windowStart:maxPos, scale), maxPos);
                         if ~isempty(T)
-                            offsetSlope = maxpos;
+                            offsetSlope = maxPos;
                         else
                             offsetSlope = [];
                         end
-                    else   % unknown case
                     end
-                else   % minp exists (is significative) but mina not
+                else
                     % normal T wave
-                    if minppos -maxpos >2
-                        ind = search.zeroCrossing(w(maxpos:minppos,crossingScale));
-                        if isempty(ind)
-                            ind = search.zeroCrossing(w(maxpos:minppos,scale));
+                    if minAfter - maxPos > 2
+                        crossing = search.zeroCrossing(w(maxPos:minAfter, crossingScale));
+                        if isempty(crossing)
+                            crossing = search.zeroCrossing(w(maxPos:minAfter, scale));
                         end
-                        T = maxpos + ind -1;
-                        onsetSlope = maxpos;   % For determining onset and offset
-                        offsetSlope = minppos;
-                    else   % unknown case
+                        T = maxPos + crossing - 1;
+                        onsetSlope = maxPos;   % For determining onset and offset
+                        offsetSlope = minAfter;
                     end
                 end
             else
-                if isempty(minp)   % mina exists (is significative) but minp not
+                if isempty(minAfterMag)
                     % inverted T wave
-                    if maxpos -minapos >2
-                        ind = search.zeroCrossing(w(minapos:maxpos,crossingScale));   % wavelet zero crossing is T wave peak
-                        if isempty(ind)
-                            ind = search.zeroCrossing(w(minapos:maxpos,scale));   % wavelet zero crossing is T wave peak
+                    if maxPos - minBefore > 2
+                        crossing = search.zeroCrossing(w(minBefore:maxPos, crossingScale));
+                        if isempty(crossing)
+                            crossing = search.zeroCrossing(w(minBefore:maxPos, scale));
                         end
-                        T = minapos + ind -1;
-                        onsetSlope = minapos;
-                        offsetSlope = maxpos;
-                    else   % unknown case
+                        T = minBefore + crossing - 1;
+                        onsetSlope = minBefore;
+                        offsetSlope = maxPos;
                     end
-                else   % both mina and minp are significative.  Biphasic wave.
-                    % biphasic neg-pos T wave
-                    if maxpos - minapos > 2
-                        ind = search.zeroCrossing(flipud(w(minapos:maxpos,crossingScale)));
-                        if isempty(ind)
-                            ind = search.zeroCrossing(flipud(w(minapos:maxpos,scale)));
+                else
+                    % biphasic neg-blockMarks T wave
+                    if maxPos - minBefore > 2
+                        crossing = search.zeroCrossing(flipud(w(minBefore:maxPos, crossingScale)));
+                        if isempty(crossing)
+                            crossing = search.zeroCrossing(flipud(w(minBefore:maxPos, scale)));
 
                         end
-                        T = maxpos - ind +1;
-                        onsetSlope = minapos;
-                    else   % unknown case
+                        T = maxPos - crossing + 1;
+                        onsetSlope = minBefore;
                     end
-                    if minppos - maxpos > 2
-                        ind = search.zeroCrossing(flipud(w(maxpos:minppos,crossingScale)));
-                        if isempty(ind)
-                            %DUVIDA 18Nov05
-                            ind = search.zeroCrossing(flipud(w(maxpos:minppos,scale)));
+                    if minAfter - maxPos > 2
+                        crossing = search.zeroCrossing(flipud(w(maxPos:minAfter, crossingScale)));
+                        if isempty(crossing)
+                            crossing = search.zeroCrossing(flipud(w(maxPos:minAfter, scale)));
                         end
-                        %DUVIDA 18Nov05
-                        Tprima = minppos- ind +1;
-                        offsetSlope = minppos;
-                    else   % unknown case
+                        tPrime = minAfter - crossing + 1;
+                        offsetSlope = minAfter;
                     end
                 end
             end
-        else   % If the greatest modulus maximum is the minimum
+        else
             % Search two maxima, one before and one after the minimum
-            maxapos = max(search.modulusMaxima(w(windowStart+1:minpos-1,scale),2,0,1));
-            maxapos = windowStart + maxapos;
-            if isempty(maxapos) && (minpos ~= windowStart) && (w(windowStart,scale)>0)
-                maxapos = windowStart;
+            maxBefore = max(search.modulusMaxima(w(windowStart + 1:minPos - 1, scale), 2, 0, 1));
+            maxBefore = windowStart + maxBefore;
+            if isempty(maxBefore) && (minPos ~= windowStart) && (w(windowStart, scale) > 0)
+                maxBefore = windowStart;
             end
-            maxppos = min(search.modulusMaxima(w(minpos+1:windowEnd,scale),2,0,1));
-            maxppos = minpos + maxppos;
-            if isempty(maxppos) && (minpos ~= windowEnd) && (w(windowEnd,scale)>0)
-                maxppos = windowEnd;
+            maxAfter = min(search.modulusMaxima(w(minPos + 1:windowEnd, scale), 2, 0, 1));
+            maxAfter = minPos + maxAfter;
+            if isempty(maxAfter) && (minPos ~= windowEnd) && (w(windowEnd, scale) > 0)
+                maxAfter = windowEnd;
             end
-            maxa = abs(w(maxapos,scale));
-            maxp = abs(w(maxppos,scale)) ;   % See if they are significative
-            if (maxa < secondaryPeakFraction*absmin)
-                maxa =[];
-            elseif (minpos-maxapos>maxTPeakSeparation*fs)
-                maxa = [];
+            maxBeforeMag = abs(w(maxBefore, scale));
+            maxAfterMag = abs(w(maxAfter, scale));
+            if (maxBeforeMag < secondaryPeakFraction * minMagnitude)
+                maxBeforeMag = [];
+            elseif (minPos - maxBefore > maxTPeakSeparation * fs)
+                maxBeforeMag = [];
             end
-            if (maxp < secondaryPeakFraction*absmin)
-                maxp =[];
-            elseif (maxppos-minpos>maxTPeakSeparation*fs)
-                maxp = [];
+            if (maxAfterMag < secondaryPeakFraction * minMagnitude)
+                maxAfterMag = [];
+            elseif (maxAfter - minPos > maxTPeakSeparation * fs)
+                maxAfterMag = [];
             end
-            if ~isempty(maxa) && ~isempty(maxp) && ~isnan(maxa) && ~isnan(maxp)
-                if (maxa >= maxp)&&(maxp < secondaryPeakFraction*absmin*biphasicTFactor)
-                    maxp = [];
-                elseif (maxp> maxa)&&(maxa < secondaryPeakFraction*absmin*biphasicTFactor)
-                    maxa = [];
+
+            % Require stronger evidence for a second T peak than for a single peak.
+            if ~isempty(maxBeforeMag) && ~isempty(maxAfterMag) && ~isnan(maxBeforeMag) && ~isnan(maxAfterMag)
+                if (maxBeforeMag >= maxAfterMag) ...
+                    && (maxAfterMag < secondaryPeakFraction * minMagnitude * biphasicTFactor)
+                    maxAfterMag = [];
+                elseif (maxAfterMag > maxBeforeMag) ...
+                    && (maxBeforeMag < secondaryPeakFraction * minMagnitude * biphasicTFactor)
+                    maxBeforeMag = [];
                 end
             end
-            % Test which modulus maxima are significative and find zero crossings
-            if isempty(maxa)
-                if isempty(maxp)
+            % Each significant pair of opposite slopes can define one T peak.
+            if isempty(maxBeforeMag)
+                if isempty(maxAfterMag)
                     % only downwards T wave
-                    if minpos - maxapos > 2
-                        ind = search.zeroCrossing(flipud(w(maxapos:minpos,crossingScale)));   % Scale crossingScale
-                        if isempty(ind)
-                            ind = search.zeroCrossing(flipud(w(maxapos:minpos,scale)));
+                    if minPos - maxBefore > 2
+                        crossing = search.zeroCrossing(flipud(w(maxBefore:minPos, crossingScale)));
+                        if isempty(crossing)
+                            crossing = search.zeroCrossing(flipud(w(maxBefore:minPos, scale)));
                         end
-                        T = minpos - ind +1;
-                        offsetSlope = minpos;
-                    elseif isempty(maxapos)   % If there were no maximum, there is no zero crossing.
-                        T = search.adjacentExtremum('before', w(windowStart:minpos,scale),minpos);   % peak at scale 2^scale
+                        T = minPos - crossing + 1;
+                        offsetSlope = minPos;
+                    elseif isempty(maxBefore)
+                        T = search.adjacentExtremum('before', w(windowStart:minPos, scale), minPos);
                         if ~isempty(T)
-                            offsetSlope = minpos;
+                            offsetSlope = minPos;
                         else
                             offsetSlope = [];
                         end
-                    else   % unknown case
                     end
-                else   % maxp is signficative, but not maxa
+                else
                     % inverted T wave
-                    if maxppos -minpos >2
-                        ind = search.zeroCrossing(w(minpos:maxppos,crossingScale));
-                        if isempty(ind)
-                            ind = search.zeroCrossing(w(minpos:maxppos,scale));
+                    if maxAfter - minPos > 2
+                        crossing = search.zeroCrossing(w(minPos:maxAfter, crossingScale));
+                        if isempty(crossing)
+                            crossing = search.zeroCrossing(w(minPos:maxAfter, scale));
                         end
-                        T = minpos + ind -1;
-                        onsetSlope = minpos;   % For calculating onset and offset
-                        offsetSlope = maxppos;
-                    else   % unknown case
+                        T = minPos + crossing - 1;
+                        onsetSlope = minPos;   % For calculating onset and offset
+                        offsetSlope = maxAfter;
                     end
                 end
             else
-                if isempty(maxp)   % maxa is significative, but not maxp
+                if isempty(maxAfterMag)
                     % normal T wave
-                    if minpos -maxapos >2
-                        ind = search.zeroCrossing(w(maxapos:minpos,crossingScale));
-                        if isempty(ind)
-                            ind = search.zeroCrossing(w(maxapos:minpos,scale));
+                    if minPos - maxBefore > 2
+                        crossing = search.zeroCrossing(w(maxBefore:minPos, crossingScale));
+                        if isempty(crossing)
+                            crossing = search.zeroCrossing(w(maxBefore:minPos, scale));
                         end
-                        T = maxapos + ind -1;
-                        onsetSlope = maxapos;
-                        offsetSlope = minpos;
-                    else   % unknown case
+                        T = maxBefore + crossing - 1;
+                        onsetSlope = maxBefore;
+                        offsetSlope = minPos;
                     end
-                else   % both maxa and maxp are significative.  Biphasic wave.
-                    % biphasic pos-neg T wave
-                    if minpos - maxapos > 2
-                        ind = search.zeroCrossing(flipud(w(maxapos:minpos,crossingScale)));
-                        if isempty(ind)
-                            ind = search.zeroCrossing(flipud(w(maxapos:minpos,scale)));
+                else
+                    % biphasic blockMarks-neg T wave
+                    if minPos - maxBefore > 2
+                        crossing = search.zeroCrossing(flipud(w(maxBefore:minPos, crossingScale)));
+                        if isempty(crossing)
+                            crossing = search.zeroCrossing(flipud(w(maxBefore:minPos, scale)));
                         end
-                        T = minpos - ind +1;
-                        onsetSlope = maxapos;
-                    else   % unknown case
+                        T = minPos - crossing + 1;
+                        onsetSlope = maxBefore;
                     end
-                    if maxppos - minpos > 2
-                        ind = search.zeroCrossing(flipud(w(minpos:maxppos,crossingScale)));
-                        if isempty(ind)
-                            %DUVIDA 18Nov05
-                            ind = search.zeroCrossing(flipud(w(minpos:maxppos,scale)));
+                    if maxAfter - minPos > 2
+                        crossing = search.zeroCrossing(flipud(w(minPos:maxAfter, crossingScale)));
+                        if isempty(crossing)
+                            crossing = search.zeroCrossing(flipud(w(minPos:maxAfter, scale)));
                         end
-                        %DUVIDA 18Nov05
-                        Tprima = maxppos- ind +1;
-                        offsetSlope = maxppos;
-                    else   % unknown case
+                        tPrime = maxAfter - crossing + 1;
+                        offsetSlope = maxAfter;
                     end
                 end
             end
@@ -696,14 +689,15 @@ for i = 1:length(blockQrs)   % For each beat
 
         % Trace the outer slopes to the T-wave onset and offset.
 
-
         if ~isempty(onsetSlope)
-            windowSamples = max(windowStart,onsetSlope-tBoundaryWindow*fs):onsetSlope;
-            Ton = search.waveBoundary('onset', onsetSlope, w(round(windowSamples),scale), Kton, p.waveletSupport(:, scale));
+            windowSamples = max(windowStart, onsetSlope - tBoundaryWindow * fs):onsetSlope;
+            Ton = search.waveBoundary('onset', onsetSlope, w(round(windowSamples), scale), ...
+                Kton, p.waveletSupport(:, scale));
         end
         if ~isempty(offsetSlope)
-            windowSamples = offsetSlope:min(size(w,1),offsetSlope+tBoundaryWindow*fs);
-            Toff = search.waveBoundary('offset', offsetSlope, w(windowSamples,scale), Ktoff, p.waveletSupport(:, scale));
+            windowSamples = offsetSlope:min(size(w, 1), offsetSlope + tBoundaryWindow * fs);
+            Toff = search.waveBoundary('offset', offsetSlope, w(windowSamples, scale), ...
+                Ktoff, p.waveletSupport(:, scale));
             if (Toff > windowEnd)
                 Toff = windowEnd;
             end
@@ -711,55 +705,58 @@ for i = 1:length(blockQrs)   % For each beat
     else
         % Retry the same window and amplitude criterion at the fallback scale.
 
-        [maxpos, minpos, absmax, absmin] = windowExtrema(w, windowStart, windowEnd, scale2);
-        if i<length(blockQrs)
-            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):blockQrs(i+1),scale2).^2));
+        [maxPos, minPos, ...
+            maxMagnitude, minMagnitude] = windowExtrema(w, windowStart, windowEnd, fallbackScale);
+        if i < length(blockQrs)
+            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):blockQrs(i + 1), fallbackScale).^2));
         else
-            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):end,scale2).^2));
+            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i):end, fallbackScale).^2));
         end
-        hasFallbackTWave = ((absmax>tDetectionFraction*referenceAmplitude)|(absmin>tDetectionFraction*referenceAmplitude));
+        hasFallbackTWave = ...
+            ((maxMagnitude > tDetectionFraction * referenceAmplitude)|(minMagnitude > tDetectionFraction * referenceAmplitude));
 
-        if windowEnd-windowStart<(minTWindow*fs)   % window shorter than minTWindow: no T wave
-            hasFallbackTWave =0;
+        if windowEnd - windowStart < (minTWindow * fs)   % window shorter than minTWindow: no T wave
+            hasFallbackTWave = 0;
         end
         if hasFallbackTWave
-            [T, Tprima, ~, ~, Ton, Toff] = delineateFallbackTWave( ...
-                w, windowStart, windowEnd, maxpos, minpos, absmax, absmin, p);
+            [T, tPrime, ~, ~, Ton, Toff] = delineateFallbackTWave( ...
+                w, windowStart, windowEnd, maxPos, minPos, maxMagnitude, minMagnitude, p);
         end
     end
 
     % Store missing landmarks as NaN before processing the next beat.
     if isempty(Ton), Ton = NaN; end
     if isempty(Toff), Toff = NaN;  end
-    if isempty(T), T=NaN; end
-    if isempty(Tprima), Tprima=NaN; end
-    pos.Ton(i) = Ton;
-    pos.Toff(i) = Toff;
-    pos.T(i) = T;
-    pos.Tprima(i) = Tprima;
-    T = []; Tprima=[]; onsetSlope=[]; offsetSlope=[]; Ton=[]; Toff=[];
+    if isempty(T), T = NaN; end
+    if isempty(tPrime), tPrime = NaN; end
+    blockMarks.Ton(i) = Ton;
+    blockMarks.Toff(i) = Toff;
+    blockMarks.T(i) = T;
+    blockMarks.Tprima(i) = tPrime;
+    T = []; tPrime = []; onsetSlope = []; offsetSlope = []; Ton = []; Toff = [];
 
 end
-position.Ton(beatRange(1):beatRange(2)) = pos.Ton+recordSamples(1)-1;
-position.Toff(beatRange(1):beatRange(2))= pos.Toff+recordSamples(1)-1;
-position.T(beatRange(1):beatRange(2)) = pos.T+recordSamples(1)-1;
-position.Tprima(beatRange(1):beatRange(2)) = pos.Tprima+recordSamples(1)-1;
+position.Ton(beatRange(1):beatRange(2)) = blockMarks.Ton + recordSamples(1) - 1;
+position.Toff(beatRange(1):beatRange(2)) = blockMarks.Toff + recordSamples(1) - 1;
+position.T(beatRange(1):beatRange(2)) = blockMarks.T + recordSamples(1) - 1;
+position.Tprima(beatRange(1):beatRange(2)) = blockMarks.Tprima + recordSamples(1) - 1;
 end
+
 
 %% DELINEATEFALLBACKTWAVE
-function [T, Tprima, onsetSlope, offsetSlope, Ton, Toff] = delineateFallbackTWave( ...
-    w, windowStart, windowEnd, maxpos, minpos, absmax, absmin, p)
-% DELINEATEFALLBACKTWAVE T wave at scale 2^scale2.
+function [T, tPrime, onsetSlope, offsetSlope, Ton, Toff] = delineateFallbackTWave( ...
+    w, windowStart, windowEnd, maxPos, minPos, maxMagnitude, minMagnitude, p)
+% DELINEATEFALLBACKTWAVE Locate T peaks and boundaries at the fallback scale.
 %
-%   DELINEATEFALLBACKTWAVE(W, WINDOWSTART, WINDOWEND, MAXPOS, MINPOS, ABSMAX, ABSMIN, P)
-%   returns the T peaks, boundary slopes, limits at scale 5, with
-%   zero crossings at crossingScale (fallback fallbackCrossingScale). Called when
-%   no T wave is found at scale 2^scale. Kept as in the legacy script,
-%   including its known differences with the main case (e.g. the T' zero
-%   crossing of the biphasic -+ wave and offsetSlope of the downwards-only wave).
-search = waveletSearch();
+%   DELINEATEFALLBACKTWAVE(W, WINDOWSTART, WINDOWEND, MAXPOS, MINPOS, MAXMAGNITUDE, MINMAGNITUDE, P)
+%   returns the T peaks, boundary slopes and limits. Look for
+%   zero crossings at crossingScale and retry at fallbackCrossingScale.
+%   The fallback search differs from the main search in the
+%   handling of the second peak in a negative-positive T wave
+%   and the offset slope of a downward-only wave.
+    search = waveletSearch();
     fs = p.freq;
-    scale2 = p.scale2;
+    fallbackScale = p.scale2;
     crossingScale = p.crossingScale;
     fallbackCrossingScale = p.fallbackCrossingScale;
     secondaryPeakFraction = p.secondaryPeakFraction;
@@ -768,209 +765,205 @@ search = waveletSearch();
     tBoundaryWindow = p.tBoundaryWindow;
     Kton = p.Kton;
     Ktoff = p.Ktoff;
-    T = []; Tprima = []; onsetSlope = []; offsetSlope = []; Ton = []; Toff = [];
+    T = []; tPrime = []; onsetSlope = []; offsetSlope = []; Ton = []; Toff = [];
 
-    if absmax >= absmin   % the greatest modulus maximum is the maximum
-        % Now we search the two minima nearest to maxpos, one before and one after
-        minapos = max(search.modulusMaxima(w(windowStart+1:maxpos-1,scale2),2,0,-1));
-        minapos = windowStart + minapos;   % Position of the negative minimum before the maximum
-        if isempty(minapos) && (maxpos ~= windowStart) && (w(windowStart,scale2)<0)
-            minapos = windowStart;   % If no local minimum before the maximum, take the first sample
+    if maxMagnitude >= minMagnitude
+        % Find the nearest minimum on each side of the dominant maximum.
+        minBefore = max(search.modulusMaxima(w(windowStart + 1:maxPos - 1, fallbackScale), 2, 0, -1));
+        minBefore = windowStart + minBefore;
+        if isempty(minBefore) && (maxPos ~= windowStart) && (w(windowStart, fallbackScale) < 0)
+            minBefore = windowStart;   % If no local minimum before the maximum, take the first sample
         end
-        minppos = min(search.modulusMaxima(w(maxpos+1:windowEnd,scale2),2,0,-1));
-        minppos = maxpos + minppos;   % Position of the positive maximum after the minimum
-        if isempty(minppos) && (maxpos ~= windowEnd) && (w(windowEnd,scale2)<0)
-            minppos = windowEnd;   % If no local minimum after the maximum, take the last sample
-        end
-
-        mina = abs(w(minapos,scale2));   % Amplitude of minimum before maximum
-        minp = abs(w(minppos,scale2));   % Amplitude of minimum after maximum
-
-        if (mina < secondaryPeakFraction*absmax)   % If mina is not big enough
-            mina =[];   % forget it
-        elseif (maxpos-minapos>maxTPeakSeparation*fs)   % or if ther are more than 150 ms to maxpos
-            mina = [];
-        end
-        if (minp < secondaryPeakFraction*absmax)   % If minp is not big enough
-            minp =[];   % forget it
-        elseif (minppos-maxpos>maxTPeakSeparation*fs)   % and also if there are more than 150 ms to maxpos
-            minp =[];
+        minAfter = min(search.modulusMaxima(w(maxPos + 1:windowEnd, fallbackScale), 2, 0, -1));
+        minAfter = maxPos + minAfter;
+        if isempty(minAfter) && (maxPos ~= windowEnd) && (w(windowEnd, fallbackScale) < 0)
+            minAfter = windowEnd;   % If no local minimum after the maximum, take the last sample
         end
 
-        if ~isempty(mina) && ~isempty(minp) && ~isnan(mina) && ~isnan(minp)
-            if (mina >= minp)&&(minp < secondaryPeakFraction*absmax*biphasicTFactor)
-                minp = [];
-            elseif (minp> mina)&&(mina < secondaryPeakFraction*absmax*biphasicTFactor)
-                mina = [];
+        minBeforeMag = abs(w(minBefore, fallbackScale));
+        minAfterMag = abs(w(minAfter, fallbackScale));
+
+        if (minBeforeMag < secondaryPeakFraction * maxMagnitude)
+            minBeforeMag = [];
+        elseif (maxPos - minBefore > maxTPeakSeparation * fs)   % or if ther are more than 150 ms to maxPos
+            minBeforeMag = [];
+        end
+        if (minAfterMag < secondaryPeakFraction * maxMagnitude)
+            minAfterMag = [];
+        elseif (minAfter - maxPos > maxTPeakSeparation * fs)
+            minAfterMag = [];
+        end
+
+        % Require stronger evidence for a second T peak than for a single peak.
+        if ~isempty(minBeforeMag) && ~isempty(minAfterMag) && ~isnan(minBeforeMag) && ~isnan(minAfterMag)
+            if (minBeforeMag >= minAfterMag) ...
+                && (minAfterMag < secondaryPeakFraction * maxMagnitude * biphasicTFactor)
+                minAfterMag = [];
+            elseif (minAfterMag > minBeforeMag) ...
+                && (minBeforeMag < secondaryPeakFraction * maxMagnitude * biphasicTFactor)
+                minBeforeMag = [];
             end
         end
 
-        % Test which modulus maxima are significative and find zero crossings
-        if isempty(mina)
-            if isempty(minp)
+        % Each significant pair of opposite slopes can define one T peak.
+        if isempty(minBeforeMag)
+            if isempty(minAfterMag)
                 % only upwards T wave
-                if maxpos - minapos > 2
-                    ind = search.zeroCrossing(flipud(w(minapos:maxpos,crossingScale)));   % Scale crossingScale !!!
-                    if isempty(ind)
-                        ind = search.zeroCrossing(flipud(w(minapos:maxpos,scale2)));
+                if maxPos - minBefore > 2
+                    crossing = search.zeroCrossing(flipud(w(minBefore:maxPos, crossingScale)));
+                    if isempty(crossing)
+                        crossing = search.zeroCrossing(flipud(w(minBefore:maxPos, fallbackScale)));
                     end
-                    T = maxpos - ind +1;   % Zero crossing = T wave position
-                    offsetSlope = maxpos;   % wavelet  peak to detect offset
-                elseif isempty(minapos)   % If there were no minimum, there is no zero crossing
-                    T = search.adjacentExtremum('before', w(windowStart:maxpos,scale2),maxpos);   % Take the minimum at scale scale2
+                    T = maxPos - crossing + 1;
+                    offsetSlope = maxPos;
+                elseif isempty(minBefore)
+                    T = search.adjacentExtremum('before', w(windowStart:maxPos, fallbackScale), maxPos);
                     if ~isempty(T)
-                        offsetSlope = maxpos;
+                        offsetSlope = maxPos;
                     else
                         offsetSlope = [];
                     end
-                else   % unknown case
                 end
-            else   % minp exists (is significative) but mina not
+            else
                 % normal T wave
-                if minppos -maxpos >2
-                    ind = search.zeroCrossing(w(maxpos:minppos,crossingScale));
-                    if isempty(ind)
-                        ind = search.zeroCrossing(w(maxpos:minppos,fallbackCrossingScale));
+                if minAfter - maxPos > 2
+                    crossing = search.zeroCrossing(w(maxPos:minAfter, crossingScale));
+                    if isempty(crossing)
+                        crossing = search.zeroCrossing(w(maxPos:minAfter, fallbackCrossingScale));
                     end
-                    T = maxpos + ind -1;
-                    onsetSlope = maxpos;   % For determining onset and offset
-                    offsetSlope = minppos;
-                else   % unknown case
+                    T = maxPos + crossing - 1;
+                    onsetSlope = maxPos;   % For determining onset and offset
+                    offsetSlope = minAfter;
                 end
             end
         else
-            if isempty(minp)   % mina exists (is significative) but minp not
+            if isempty(minAfterMag)
                 % inverted T wave
-                if maxpos -minapos >2
-                    ind = search.zeroCrossing(w(minapos:maxpos,crossingScale));   % wavelet zero crossing is T wave peak
-                    if isempty(ind)
-                        ind = search.zeroCrossing(w(minapos:maxpos,fallbackCrossingScale));
+                if maxPos - minBefore > 2
+                    crossing = search.zeroCrossing(w(minBefore:maxPos, crossingScale));
+                    if isempty(crossing)
+                        crossing = search.zeroCrossing(w(minBefore:maxPos, fallbackCrossingScale));
                     end
-                    T = minapos + ind -1;
-                    onsetSlope = minapos;
-                    offsetSlope = maxpos;
-                else   % unknown case
+                    T = minBefore + crossing - 1;
+                    onsetSlope = minBefore;
+                    offsetSlope = maxPos;
                 end
-            else   % both mina and minp are significative.  Biphasic wave.
-                % biphasic neg-pos T wave
-                if maxpos - minapos > 2
-                    ind = search.zeroCrossing(flipud(w(minapos:maxpos,crossingScale)));
-                    if isempty(ind)
-                        ind = search.zeroCrossing(flipud(w(minapos:maxpos,fallbackCrossingScale)));
+            else
+                % biphasic neg-blockMarks T wave
+                if maxPos - minBefore > 2
+                    crossing = search.zeroCrossing(flipud(w(minBefore:maxPos, crossingScale)));
+                    if isempty(crossing)
+                        crossing = search.zeroCrossing(flipud(w(minBefore:maxPos, fallbackCrossingScale)));
                     end
-                    T = maxpos - ind +1;
-                    onsetSlope = minapos;
-                else   % unknown case
+                    T = maxPos - crossing + 1;
+                    onsetSlope = minBefore;
                 end
-                if minppos - maxpos > 2
-                    ind = search.zeroCrossing(flipud(w(maxpos:minppos,crossingScale)));
-                    if isempty(ind)
-                        ind = search.zeroCrossing(flipud(w(minapos:maxpos,fallbackCrossingScale)));
+                if minAfter - maxPos > 2
+                    crossing = search.zeroCrossing(flipud(w(maxPos:minAfter, crossingScale)));
+                    if isempty(crossing)
+                        crossing = search.zeroCrossing(flipud(w(minBefore:maxPos, fallbackCrossingScale)));
                     end
-                    Tprima = maxpos + ind -1;
-                    offsetSlope = minppos;
-                else   % unknown case
+                    tPrime = maxPos + crossing - 1;
+                    offsetSlope = minAfter;
                 end
             end
         end
-    else   % If the greatest modulus maximum is the minimum
+    else
         % Search two maxima, one before and one after the minimum
-        maxapos = max(search.modulusMaxima(w(windowStart+1:minpos-1,scale2),2,0,1));
-        maxapos = windowStart + maxapos;
-        if isempty(maxapos) && (minpos ~= windowStart) && (w(windowStart,scale2)>0)
-            maxapos = windowStart;
+        maxBefore = max(search.modulusMaxima(w(windowStart + 1:minPos - 1, fallbackScale), 2, 0, 1));
+        maxBefore = windowStart + maxBefore;
+        if isempty(maxBefore) && (minPos ~= windowStart) && (w(windowStart, fallbackScale) > 0)
+            maxBefore = windowStart;
         end
-        maxppos = min(search.modulusMaxima(w(minpos+1:windowEnd,scale2),2,0,1));
-        maxppos = minpos + maxppos;
-        if isempty(maxppos) && (minpos ~= windowEnd) && (w(windowEnd,scale2)>0)
-            maxppos = windowEnd;
+        maxAfter = min(search.modulusMaxima(w(minPos + 1:windowEnd, fallbackScale), 2, 0, 1));
+        maxAfter = minPos + maxAfter;
+        if isempty(maxAfter) && (minPos ~= windowEnd) && (w(windowEnd, fallbackScale) > 0)
+            maxAfter = windowEnd;
         end
-        maxa = abs(w(maxapos,scale2));
-        maxp = abs(w(maxppos,scale2));
-        % See if they are significative
-        if (maxa < secondaryPeakFraction*absmin)
-            maxa =[];
-        elseif (minpos-maxapos>maxTPeakSeparation*fs)
-            maxa = [];
+        maxBeforeMag = abs(w(maxBefore, fallbackScale));
+        maxAfterMag = abs(w(maxAfter, fallbackScale));
+        if (maxBeforeMag < secondaryPeakFraction * minMagnitude)
+            maxBeforeMag = [];
+        elseif (minPos - maxBefore > maxTPeakSeparation * fs)
+            maxBeforeMag = [];
         end
-        if (maxp < secondaryPeakFraction*absmin)
-            maxp =[];
-        elseif (maxppos-minpos>maxTPeakSeparation*fs)
-            maxp = [];
+        if (maxAfterMag < secondaryPeakFraction * minMagnitude)
+            maxAfterMag = [];
+        elseif (maxAfter - minPos > maxTPeakSeparation * fs)
+            maxAfterMag = [];
         end
-        if ~isempty(maxa) && ~isempty(maxp) && ~isnan(maxa) && ~isnan(maxp)
-            if (maxa >= maxp)&&(maxp < secondaryPeakFraction*absmin*biphasicTFactor)
-                maxp = [];
-            elseif (maxp> maxa)&&(maxa < secondaryPeakFraction*absmin*biphasicTFactor)
-                maxa = [];
+
+        % Require stronger evidence for a second T peak than for a single peak.
+        if ~isempty(maxBeforeMag) && ~isempty(maxAfterMag) && ~isnan(maxBeforeMag) && ~isnan(maxAfterMag)
+            if (maxBeforeMag >= maxAfterMag) ...
+                && (maxAfterMag < secondaryPeakFraction * minMagnitude * biphasicTFactor)
+                maxAfterMag = [];
+            elseif (maxAfterMag > maxBeforeMag) ...
+                && (maxBeforeMag < secondaryPeakFraction * minMagnitude * biphasicTFactor)
+                maxBeforeMag = [];
             end
         end
-        % Test which modulus maxima are significative and find zero crossings
-        if isempty(maxa)
-            if isempty(maxp)
+        % Each significant pair of opposite slopes can define one T peak.
+        if isempty(maxBeforeMag)
+            if isempty(maxAfterMag)
                 % only downwards T wave
-                if minpos - maxapos > 2
-                    ind = search.zeroCrossing(flipud(w(maxapos:minpos,crossingScale)));   % Scale crossingScale
-                    if isempty(ind)
-                        ind = search.zeroCrossing(flipud(w(maxapos:minpos,fallbackCrossingScale)));
+                if minPos - maxBefore > 2
+                    crossing = search.zeroCrossing(flipud(w(maxBefore:minPos, crossingScale)));
+                    if isempty(crossing)
+                        crossing = search.zeroCrossing(flipud(w(maxBefore:minPos, fallbackCrossingScale)));
                     end
-                    T = minpos - ind +1;
-                    offsetSlope = minpos;
-                elseif isempty(maxapos)   % If there were no maximum, there is no zero crossing.
-                    T = search.adjacentExtremum('before', w(windowStart:minpos,scale2),minpos);   % peak at scale 2^scale2
+                    T = minPos - crossing + 1;
+                    offsetSlope = minPos;
+                elseif isempty(maxBefore)
+                    T = search.adjacentExtremum('before', w(windowStart:minPos, fallbackScale), minPos);
                     if ~isempty(T)
-                        offsetSlope = maxpos;
+                        offsetSlope = maxPos;
                     else
                         offsetSlope = [];
                     end
-                else   % unknown case
                 end
-            else   % maxp is signficative, but not maxa
+            else
                 % inverted T wave
-                if maxppos -minpos >2
-                    ind = search.zeroCrossing(w(minpos:maxppos,crossingScale));
-                    if isempty(ind)
-                        ind = search.zeroCrossing(w(minpos:maxppos,fallbackCrossingScale));
+                if maxAfter - minPos > 2
+                    crossing = search.zeroCrossing(w(minPos:maxAfter, crossingScale));
+                    if isempty(crossing)
+                        crossing = search.zeroCrossing(w(minPos:maxAfter, fallbackCrossingScale));
                     end
-                    T = minpos + ind -1;
-                    onsetSlope = minpos;   % For calculating onset and offset
-                    offsetSlope = maxppos;
-                else   % unknown case
+                    T = minPos + crossing - 1;
+                    onsetSlope = minPos;   % For calculating onset and offset
+                    offsetSlope = maxAfter;
                 end
             end
         else
-            if isempty(maxp)   % maxa is significative, but not maxp
+            if isempty(maxAfterMag)
                 % normal T wave
-                if minpos -maxapos >2
-                    ind = search.zeroCrossing(w(maxapos:minpos,crossingScale));
-                    if isempty(ind)
-                        ind = search.zeroCrossing(w(maxapos:minpos,fallbackCrossingScale));
+                if minPos - maxBefore > 2
+                    crossing = search.zeroCrossing(w(maxBefore:minPos, crossingScale));
+                    if isempty(crossing)
+                        crossing = search.zeroCrossing(w(maxBefore:minPos, fallbackCrossingScale));
                     end
-                    T = maxapos + ind -1;
-                    onsetSlope = maxapos;
-                    offsetSlope = minpos;
-                else   % unknown case
+                    T = maxBefore + crossing - 1;
+                    onsetSlope = maxBefore;
+                    offsetSlope = minPos;
                 end
-            else   % both maxa and maxp are significative.  Biphasic wave.
-                % biphasic pos-neg T wave
-                if minpos - maxapos > 2
-                    ind = search.zeroCrossing(flipud(w(maxapos:minpos,crossingScale)));
-                    if isempty(ind)
-                        ind = search.zeroCrossing(flipud(w(maxapos:minpos,fallbackCrossingScale)));
+            else
+                % biphasic blockMarks-neg T wave
+                if minPos - maxBefore > 2
+                    crossing = search.zeroCrossing(flipud(w(maxBefore:minPos, crossingScale)));
+                    if isempty(crossing)
+                        crossing = search.zeroCrossing(flipud(w(maxBefore:minPos, fallbackCrossingScale)));
                     end
-                    T = minpos - ind +1;
-                    onsetSlope = maxapos;
-                else   % unknown case
+                    T = minPos - crossing + 1;
+                    onsetSlope = maxBefore;
                 end
-                if maxppos - minpos > 2
-                    ind = search.zeroCrossing(flipud(w(minpos:maxppos,crossingScale)));
-                    if isempty(ind)
+                if maxAfter - minPos > 2
+                    crossing = search.zeroCrossing(flipud(w(minPos:maxAfter, crossingScale)));
+                    if isempty(crossing)
 
-                        ind = search.zeroCrossing(flipud(w(minpos:maxppos,fallbackCrossingScale)));
+                        crossing = search.zeroCrossing(flipud(w(minPos:maxAfter, fallbackCrossingScale)));
                     end
-                    Tprima = minpos + ind -1;
-                    offsetSlope = maxppos;
-                else   % unknown case
+                    tPrime = minPos + crossing - 1;
+                    offsetSlope = maxAfter;
                 end
             end
         end
@@ -978,13 +971,15 @@ search = waveletSearch();
 
     % T wave onset and end
     if ~isempty(onsetSlope)
-        windowSamples = max(windowStart,onsetSlope-tBoundaryWindow*fs):onsetSlope;
-        Ton = search.waveBoundary('onset', onsetSlope, w(round(windowSamples),scale2), Kton, p.waveletSupport(:, scale2));
+        windowSamples = max(windowStart, onsetSlope - tBoundaryWindow * fs):onsetSlope;
+        Ton = search.waveBoundary('onset', onsetSlope, w(round(windowSamples), fallbackScale), ...
+            Kton, p.waveletSupport(:, fallbackScale));
     end
 
     if ~isempty(offsetSlope)
-        windowSamples = offsetSlope:min(size(w,1),offsetSlope+tBoundaryWindow*fs);
-        Toff = search.waveBoundary('offset', offsetSlope, w(windowSamples,scale2), Ktoff, p.waveletSupport(:, scale2));
+        windowSamples = offsetSlope:min(size(w, 1), offsetSlope + tBoundaryWindow * fs);
+        Toff = search.waveBoundary('offset', offsetSlope, w(windowSamples, fallbackScale), ...
+            Ktoff, p.waveletSupport(:, fallbackScale));
         if (Toff > windowEnd)
             Toff = windowEnd;
         end
@@ -993,7 +988,8 @@ end
 
 
 %% DELINEATEPWAVES
-function position = delineatePWaves(recordSamples, blockQrs, position, w, referenceWavelets, beatRange, lastAnnotation, p)
+function position = ...
+    delineatePWaves(recordSamples, blockQrs, position, w, referenceWavelets, beatRange, lastAnnotation, p)
 % DELINEATEPWAVES Delineate the P waves of one excerpt.
 %
 %   POSITION = DELINEATEPWAVES(RECORDSAMPLES, BLOCKQRS, POSITION, W, REFERENCEWAVELETS, BEATRANGE,
@@ -1024,211 +1020,221 @@ function position = delineatePWaves(recordSamples, blockQrs, position, w, refere
 search = waveletSearch();
 fs = p.freq;
 
-P = [];  onsetSlope=[]; offsetSlope=[]; Pon=[]; Poff=[];
-Pprima=[];
+P = [];  onsetSlope = []; offsetSlope = []; Pon = []; Poff = [];
+pPrime = [];
 
 % Detection and boundary thresholds for the P wave.
 
-pDetectionFraction=p.pDetectionFraction;
-secondaryPeakFraction=p.secondaryPeakFraction;
-Kpon= p.Kpon;
-Kpoff=p.Kpoff;
+pDetectionFraction = p.pDetectionFraction;
+secondaryPeakFraction = p.secondaryPeakFraction;
+Kpon = p.Kpon;
+Kpoff = p.Kpoff;
 
 if ~isempty(beatRange)
     for i = 1:numel(blockQrs)
-        maxapos=[];
-        minapos=[];
-        minppos=[];
-        maxppos=[];
+        maxBefore = [];
+        minBefore = [];
+        minAfter = [];
+        maxAfter = [];
         % Anchor the P-wave window to QRS onset, using the QRS mark as fallback.
 
-        if ~isnan(position.QRSon(i+beatRange(1)-1)) && (position.QRSon(i+beatRange(1)-1)-recordSamples(1)+1)<blockQrs(i)
-            qrson = position.QRSon(i+beatRange(1)-1)-recordSamples(1)+1;
+        if ~isnan(position.QRSon(i + beatRange(1) - 1)) ...
+            && (position.QRSon(i + beatRange(1) - 1) - recordSamples(1) + 1) < blockQrs(i)
+            qrsOnset = position.QRSon(i + beatRange(1) - 1) - recordSamples(1) + 1;
         else
-            qrson = blockQrs(i) - p.pMarginBeforeQrs*fs;
+            qrsOnset = blockQrs(i) - p.pMarginBeforeQrs * fs;
         end
 
-        startOffset = round(p.pWindowLookback*fs);
-        if (i-1+beatRange(1)-1)>1   % Protection, window to begin after Toff of last beat
-            if ~isnan(position.Toff(i-1+beatRange(1)-1))
-                startOffset = min(startOffset, qrson-(position.Toff(i-1+beatRange(1)-1)-recordSamples(1)+1));
-            elseif ~isnan(position.T(i-1+beatRange(1)-1))
-                startOffset = min(startOffset, qrson-(position.T(i-1+beatRange(1)-1)-recordSamples(1)+1));
-            elseif ~isnan(position.QRSoff(i-1+beatRange(1)-1))
-                startOffset = min(startOffset, qrson-(position.QRSoff(i-1+beatRange(1)-1)-recordSamples(1)+1));
+        startOffset = round(p.pWindowLookback * fs);
+        if (i - 1 + beatRange(1) - 1) > 1
+            if ~isnan(position.Toff(i - 1 + beatRange(1) - 1))
+                startOffset = ...
+                    min(startOffset, qrsOnset-(position.Toff(i - 1 + beatRange(1) - 1) - recordSamples(1) + 1));
+            elseif ~isnan(position.T(i - 1 + beatRange(1) - 1))
+                startOffset = ...
+                    min(startOffset, qrsOnset-(position.T(i - 1 + beatRange(1) - 1) - recordSamples(1) + 1));
+            elseif ~isnan(position.QRSoff(i - 1 + beatRange(1) - 1))
+                startOffset = ...
+                    min(startOffset, qrsOnset-(position.QRSoff(i - 1 + beatRange(1) - 1) - recordSamples(1) + 1));
             else
-                startOffset = min(startOffset, round(qrson-(position.qrs(i-1+beatRange(1)-1)-recordSamples(1)+1)));
+                startOffset = ...
+                    min(startOffset, round(qrsOnset-(position.qrs(i - 1 + beatRange(1) - 1) - recordSamples(1) + 1)));
             end
         end
-       endOffset = round(p.pMarginBeforeQrs*fs);
-        lastAnnotation = lastAnnotation - recordSamples(1)+1;
+       endOffset = round(p.pMarginBeforeQrs * fs);
+        lastAnnotation = lastAnnotation - recordSamples(1) + 1;
         % In the overlap, start after the previous excerpt's last annotation.
-        if (i==1 && lastAnnotation>=1)   % Protection in case it is the first beat
-            windowStart = round(max([1 qrson-startOffset+1 lastAnnotation+1]));
+        if (i == 1 && lastAnnotation >= 1)
+            windowStart = round(max([1 qrsOnset-startOffset+1 lastAnnotation+1]));
         else
-            windowStart = round(max(1, qrson-startOffset+1));
+            windowStart = round(max(1, qrsOnset - startOffset + 1));
         end
-        windowEnd =  round(max(1,qrson- endOffset+1));
+        windowEnd = round(max(1, qrsOnset - endOffset + 1));
         % Search scale 4 first, then scale 5 if its extrema do not qualify.
-        if windowEnd-windowStart>=p.minPWindow*fs
-            n=4;   % We work at scale 4 first
-            [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks(w, referenceWavelets, windowStart, windowEnd, n, beatRange, blockQrs, i, pDetectionFraction, fs);
-            if ~hasPWave   % look in the scale 5
-                n=5;
-                [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks(w, referenceWavelets, windowStart, windowEnd, n, beatRange, blockQrs, i, pDetectionFraction, fs);
+        if windowEnd - windowStart >= p.minPWindow * fs
+            scale = 4;
+            [hasPWave, maxPos, minPos, maxMagnitude, minMagnitude] = findPWavePeaks( ...
+                w, referenceWavelets, windowStart, windowEnd, scale, beatRange, blockQrs, i, pDetectionFraction, fs);
+            if ~hasPWave
+                scale = 5;
+                [hasPWave, maxPos, minPos, maxMagnitude, minMagnitude] = findPWavePeaks( ...
+                    w, referenceWavelets, windowStart, windowEnd, scale, beatRange, blockQrs, i, pDetectionFraction, fs);
             end
         else
-            hasPWave=0;
+            hasPWave = 0;
         end
         % Use slope polarity and zero crossings to locate one or two P peaks.
         if hasPWave
             % Look for a significant third extremum in biphasic P waves.
-            if absmax>absmin   % look for a minimum in opposite side to absmin
-                if maxpos < minpos   % look for a minimum before maxpos
-                    minapos = windowStart + search.modulusMaxima(w(windowStart+1:maxpos,n),2,0,-1);   % minimum of minima
-                    [minaim, ind] = min(w(minapos,n));
-                    minapos = minapos(ind);
-                    if abs(minaim)<secondaryPeakFraction*absmax   % non significant
-                        minapos=[];
+            if maxMagnitude > minMagnitude
+                if maxPos < minPos
+                    minBefore = ...
+                        windowStart + search.modulusMaxima(w(windowStart + 1:maxPos, scale), 2, 0, -1);
+                    [minBeforeValue, peakIndex] = min(w(minBefore, scale));
+                    minBefore = minBefore(peakIndex);
+                    if abs(minBeforeValue) < secondaryPeakFraction * maxMagnitude
+                        minBefore = [];
                     end
-                else   % look for a minimum after maxpos
-                    minppos = maxpos + search.modulusMaxima(w(maxpos+1:windowEnd,n),2,0,-1);   % minimum of minima
-                    [minpim, ind] = min(w(minppos,n));
-                    minppos = minppos(ind);
-                    if abs(minpim)<secondaryPeakFraction*absmax   % non significant
-                        minppos=[];
+                else
+                    minAfter = maxPos + search.modulusMaxima(w(maxPos + 1:windowEnd, scale), 2, 0, -1);
+                    [minAfterValue, peakIndex] = min(w(minAfter, scale));
+                    minAfter = minAfter(peakIndex);
+                    if abs(minAfterValue) < secondaryPeakFraction * maxMagnitude
+                        minAfter = [];
                     end
                 end
-            else   % look for a maximum in opposite side to absmax
-                if minpos<maxpos   % look for a maximum before minpos
-                    maxapos = windowStart + search.modulusMaxima(w(windowStart+1:minpos,n),2,0,1);   % maximum of maxima
-                    [maxaim, ind] = max(w(maxapos,n));
-                    maxapos = maxapos(ind);
-                    if abs(maxaim)<secondaryPeakFraction*absmin   % non significant
-                        maxapos=[];
+            else
+                if minPos < maxPos
+                    maxBefore = windowStart + search.modulusMaxima(w(windowStart + 1:minPos, scale), 2, 0, 1);
+                    [maxBeforeValue, peakIndex] = max(w(maxBefore, scale));
+                    maxBefore = maxBefore(peakIndex);
+                    if abs(maxBeforeValue) < secondaryPeakFraction * minMagnitude
+                        maxBefore = [];
                     end
-                else   % look for a maximum after minpos
-                    maxppos = minpos + search.modulusMaxima(w(minpos+1:windowEnd,n),2,0,1);   % maximum of maxima
-                    [maxpim, ind] = max(w(maxppos,n));
-                    maxppos = maxppos(ind);
-                    if abs(maxpim)<secondaryPeakFraction*absmin   % non significant
-                        maxppos=[];
+                else
+                    maxAfter = minPos + search.modulusMaxima(w(minPos + 1:windowEnd, scale), 2, 0, 1);
+                    [maxAfterValue, peakIndex] = max(w(maxAfter, scale));
+                    maxAfter = maxAfter(peakIndex);
+                    if abs(maxAfterValue) < secondaryPeakFraction * minMagnitude
+                        maxAfter = [];
                     end
                 end
             end
-            if isempty(maxapos)&& isempty(minapos)&&isempty(maxppos)&& isempty(minppos)
-                if maxpos < minpos   % normal P wave
-                    if minpos - maxpos >2
-                        ind = search.zeroCrossing(w(maxpos:minpos,n));   % First zero crossing after maxpos
-                        P = maxpos + ind -1;
-                        onsetSlope = maxpos;   % For detecting onset and offset
-                        offsetSlope = minpos;
+            if isempty(maxBefore) && isempty(minBefore) && isempty(maxAfter) && isempty(minAfter)
+                if maxPos < minPos   % normal P wave
+                    if minPos - maxPos > 2
+                        crossing = search.zeroCrossing(w(maxPos:minPos, scale));
+                        P = maxPos + crossing - 1;
+                        onsetSlope = maxPos;
+                        offsetSlope = minPos;
                     end
                 else   % inverted P wave
-                    if maxpos -minpos >2
-                        ind = search.zeroCrossing(w(minpos:maxpos,n));   % First zero crossing after minpos
-                        P = minpos + ind -1;
-                        onsetSlope = minpos;   % For detecting onset and offset
-                        offsetSlope = maxpos;
+                    if maxPos - minPos > 2
+                        crossing = search.zeroCrossing(w(minPos:maxPos, scale));
+                        P = minPos + crossing - 1;
+                        onsetSlope = minPos;
+                        offsetSlope = maxPos;
                     end
                 end
-            elseif ~isempty(maxapos)|| ~isempty(maxppos)   % P bifasica + -
-                [extra]= sort([minpos maxpos maxapos maxppos]);
-                if extra(2)-extra(1) >2
-                    ind = search.zeroCrossing(w(extra(1):extra(2),n));   % First zero crossing after onsetSlope
-                    P = extra(1) + ind -1;
-                    onsetSlope=extra(1);   % For detecting onset, offset
+            elseif ~isempty(maxBefore) || ~isempty(maxAfter)   % positive-negative P wave
+                [slopePositions] = sort([minPos maxPos maxBefore maxAfter]);
+                if slopePositions(2) - slopePositions(1) > 2
+                    crossing = search.zeroCrossing(w(slopePositions(1):slopePositions(2), scale));
+                    P = slopePositions(1) + crossing - 1;
+                    onsetSlope = slopePositions(1);
                 end
-                if extra(3)-extra(2) >2
-                    ind = search.zeroCrossing(w(extra(2):extra(3),n));   % First zero crossing after extra
-                    Pprima = extra(2) + ind -1;
-                    offsetSlope=extra(3);   % For detecting onset, offset
+                if slopePositions(3) - slopePositions(2) > 2
+                    crossing = search.zeroCrossing(w(slopePositions(2):slopePositions(3), scale));
+                    pPrime = slopePositions(2) + crossing - 1;
+                    offsetSlope = slopePositions(3);
                 end
-            elseif ~isempty(minapos)|| ~isempty(minppos)   % P bifasica - +
-                [extra]= sort([minpos maxpos minapos minppos]);   % For detecting onset, offset and intermediate extreme
-                if extra(2)-extra(1) >2
-                    ind = search.zeroCrossing(w(extra(1):extra(2),n));   % First zero crossing after onsetSlope
-                    P = extra(1) + ind -1;
-                    onsetSlope=extra(1);   % For detecting onset, offset
+            elseif ~isempty(minBefore) || ~isempty(minAfter)   % negative-positive P wave
+                [slopePositions] = sort([minPos maxPos minBefore minAfter]);
+                if slopePositions(2) - slopePositions(1) > 2
+                    crossing = search.zeroCrossing(w(slopePositions(1):slopePositions(2), scale));
+                    P = slopePositions(1) + crossing - 1;
+                    onsetSlope = slopePositions(1);
                 end
-                if extra(3)-extra(2) >2
-                    ind = search.zeroCrossing(w(extra(2):extra(3),n));   % First zero crossing after extra
-                    Pprima = extra(2) + ind -1;
-                    offsetSlope=extra(3);   % For detecting onset, offset
+                if slopePositions(3) - slopePositions(2) > 2
+                    crossing = search.zeroCrossing(w(slopePositions(2):slopePositions(3), scale));
+                    pPrime = slopePositions(2) + crossing - 1;
+                    offsetSlope = slopePositions(3);
                 end
             end
             % P wave onset and offset detection
             if ~isempty(onsetSlope)
-                windowSamples = max(windowStart,onsetSlope-p.pBoundaryWindow*fs):onsetSlope;
-                Pon = search.waveBoundary('onset', onsetSlope, w(round(windowSamples),n), Kpon, p.waveletSupport(:, n));
+                windowSamples = max(windowStart, onsetSlope - p.pBoundaryWindow * fs):onsetSlope;
+                Pon = search.waveBoundary('onset', onsetSlope, w(round(windowSamples), scale), Kpon, p.waveletSupport(:, scale));
             end
             if ~isempty(offsetSlope)
-                windowSamples = offsetSlope:min(offsetSlope+p.pBoundaryWindow*fs,windowEnd);
-                Poff = search.waveBoundary('offset', offsetSlope, w(windowSamples,n), Kpoff, p.waveletSupport(:, n));
+                windowSamples = offsetSlope:min(offsetSlope + p.pBoundaryWindow * fs, windowEnd);
+                Poff = search.waveBoundary('offset', offsetSlope, w(windowSamples, scale), Kpoff, p.waveletSupport(:, scale));
             end
             if isempty(P) || isempty(Pon) || isempty(Poff)
-                Pon=[];Poff=[];P=[];   % A P wave needs its peak and both boundaries.
+                Pon = []; Poff = []; P = [];   % A P wave needs its peak and both boundaries.
             end
-            maxpos=[]; minpos=[];
+            maxPos = []; minPos = [];
         else
-            maxpos=[]; minpos=[];
+            maxPos = []; minPos = [];
         end
         % Store missing landmarks as NaN before processing the next beat.
         if isempty(Pon), Pon = NaN; end
         if isempty(Poff), Poff = NaN; end
-        if isempty(P), P=NaN; n=NaN; end
-        if isempty(Pprima), Pprima=NaN; end
-        pos.Pon(i) = Pon;
-        pos.Poff(i) = Poff;
-        pos.P(i) = P;
-        pos.Pprima(i) = Pprima;
-        P = [];  onsetSlope=[]; offsetSlope=[]; Pon=[]; Poff=[];
-        Pprima=[];
+        if isempty(P), P = NaN; scale = NaN; end
+        if isempty(pPrime), pPrime = NaN; end
+        blockMarks.Pon(i) = Pon;
+        blockMarks.Poff(i) = Poff;
+        blockMarks.P(i) = P;
+        blockMarks.Pprima(i) = pPrime;
+        P = [];  onsetSlope = []; offsetSlope = []; Pon = []; Poff = [];
+        pPrime = [];
     end
 
-    if exist('pos','var')
-        position.Pon(beatRange(1):beatRange(2)) = pos.Pon+recordSamples(1)-1;
-        position.Poff(beatRange(1):beatRange(2))=  pos.Poff+recordSamples(1)-1;
-        position.P(beatRange(1):beatRange(2)) = pos.P+recordSamples(1)-1;
-        position.Pprima(beatRange(1):beatRange(2)) = pos.Pprima+recordSamples(1)-1;
+    if exist('blockMarks', 'var')
+        position.Pon(beatRange(1):beatRange(2)) = blockMarks.Pon + recordSamples(1) - 1;
+        position.Poff(beatRange(1):beatRange(2)) = blockMarks.Poff + recordSamples(1) - 1;
+        position.P(beatRange(1):beatRange(2)) = blockMarks.P + recordSamples(1) - 1;
+        position.Pprima(beatRange(1):beatRange(2)) = blockMarks.Pprima + recordSamples(1) - 1;
     elseif ~isempty(beatRange)
         position.Pon(beatRange(1):beatRange(2)) = NaN;
-        position.Poff(beatRange(1):beatRange(2))=  NaN;
+        position.Poff(beatRange(1):beatRange(2)) = NaN;
         position.P(beatRange(1):beatRange(2)) = NaN;
         position.Pprima(beatRange(1):beatRange(2)) = NaN;
     end
 end
 end
 
+
 %% FINDPWAVEPEAKS
-function [hasPWave, maxpos, minpos, absmax, absmin] = findPWavePeaks( ...
-    w, referenceWavelets, windowStart, windowEnd, n, beatRange, blockQrs, i, pDetectionFraction, fs)
-% FINDPWAVEPEAKS Main extremes of a P wave at scale 2^n.
+function [hasPWave, maxPos, minPos, maxMagnitude, minMagnitude] = findPWavePeaks( ...
+    w, referenceWavelets, windowStart, windowEnd, scale, beatRange, blockQrs, i, pDetectionFraction, fs)
+% FINDPWAVEPEAKS Locate the strongest slopes at the selected P-wave scale.
 %
-%   FINDPWAVEPEAKS(W, REFERENCEWAVELETS, WINDOWSTART, WINDOWEND, N, BEATRANGE, BLOCKQRS, I,
+%   FINDPWAVEPEAKS(W, REFERENCEWAVELETS, WINDOWSTART, WINDOWEND, SCALE, BEATRANGE, BLOCKQRS, I,
 %   PDETECTIONFRACTION, FS) finds the largest positive and negative extrema of
-%   W(:,n) in [windowStart, windowEnd] (or the window ends if there are none), and
+%   W(:,scale) in [windowStart, windowEnd] (or the window ends if there are none), and
 %   whether they form a P wave. The extrema must be less than 0.11 s apart
 %   and both must exceed pDetectionFraction times the reference amplitude.
-    [maxpos, minpos, absmax, absmin] = windowExtrema(w, windowStart, windowEnd, n);
+    [maxPos, minPos, maxMagnitude, minMagnitude] = windowExtrema(w, windowStart, windowEnd, scale);
 
     % Scale the threshold to the preceding RR. At the left edge, the reference
     % uses the absolute mean of the available samples.
-    if  beatRange(1)~=beatRange(2) || length(beatRange)~=2 || (isscalar(blockQrs) && beatRange(i)~=1)
-        if i~=1
-            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i-1):blockQrs(i),n).^2));
+    if  beatRange(1) ~= beatRange(2) || length(beatRange) ~= 2 || (isscalar(blockQrs) && beatRange(i) ~= 1)
+        if i ~= 1
+            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(i - 1):blockQrs(i), scale).^2));
         else   % Other ones
-            referenceAmplitude = sqrt(mean(referenceWavelets(1:blockQrs(i),n)).^2);
+            referenceAmplitude = sqrt(mean(referenceWavelets(1:blockQrs(i), scale)).^2);
         end
     else
-        if beatRange(i)~=1
-            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(1):blockQrs(2),n).^2));
+        if beatRange(i) ~= 1
+            referenceAmplitude = sqrt(mean(referenceWavelets(blockQrs(1):blockQrs(2), scale).^2));
         else   % Other ones
-            referenceAmplitude = sqrt(mean(referenceWavelets(1:blockQrs(1),n)).^2);
+            referenceAmplitude = sqrt(mean(referenceWavelets(1:blockQrs(1), scale)).^2);
         end
     end
 
-    hasPWave = (abs(maxpos-minpos)<0.11*fs)& ((absmax>pDetectionFraction*referenceAmplitude)&(absmin>pDetectionFraction*referenceAmplitude));
+    hasPWave = (abs(maxPos - minPos) < 0.11 * fs) ...
+        & ((maxMagnitude > pDetectionFraction * referenceAmplitude) & (minMagnitude > pDetectionFraction * referenceAmplitude));
     if isempty(hasPWave)
         hasPWave = 0;
     end

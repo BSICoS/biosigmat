@@ -24,6 +24,10 @@ classdef wavedelTest < matlab.unittest.TestCase
             if isfield(c.parameters, 'refine_qrs')
                 options = {'RefineQRS', c.parameters.refine_qrs};
             end
+            if isfield(c.parameters, 'params')
+                params.t.detectionFraction = c.parameters.params.t.detection_fraction;
+                options = [options {'Params', params}];
+            end
             fiducials = wavedel(ecg, fs, marks, options{:});
             ids = {'r_wave_times', 'qrs_times', 'p_wave_onset_times', 'p_wave_times', ...
                 'p_prime_wave_times', 'p_wave_offset_times', 'qrs_onset_times', ...

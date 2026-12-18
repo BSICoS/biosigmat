@@ -1,14 +1,14 @@
 function [position, lastBeat, lastAnnotation] = delineateQrs(samples, blockQrs, ...
-    position, w, beatRange, p, lastAnnotation, annotationType)
+    position, w, beatRange, p, context, lastAnnotation, annotationType)
 % DELINEATEQRS Locate QRS morphology and reconcile the excerpt overlap.
 %
 %   [POSITION, LASTBEAT, LASTANNOTATION] = DELINEATEQRS(SAMPLES, BLOCKQRS,
-%   POSITION, W, BEATRANGE, P, LASTANNOTATION, ANNOTATIONTYPE) locates the
+%   POSITION, W, BEATRANGE, P, CONTEXT, LASTANNOTATION, ANNOTATIONTYPE) locates the
 %   component waves and limits for the supplied QRS times. LASTBEAT is the
 %   last beat usable for the next excerpt. LASTANNOTATION is adjusted if a
 %   new QRS onset overlaps the previous QRS or T.
 
-[position, onsetPeaks] = locateQrsWaves(samples, blockQrs, position, w, beatRange, p);
+[position, onsetPeaks] = locateQrsWaves(samples, blockQrs, position, w, beatRange, p, context);
 lastBeat = beatRange(2);
 missingOnset = find(isnan(min(onsetPeaks, [], 1)), 1, 'last');
 if ~isempty(missingOnset)
@@ -37,11 +37,11 @@ end
 
 
 %% LOCATEQRSWAVES
-function [position, onsetPeaks] = locateQrsWaves(recordSamples, blockQrs, position, w, beatRange, p)
+function [position, onsetPeaks] = locateQrsWaves(recordSamples, blockQrs, position, w, beatRange, p, context)
 % LOCATEQRSWAVES Delineate the QRS complexes of one excerpt.
 %
 %   [POSITION, ONSETPEAKS] = LOCATEQRSWAVES(RECORDSAMPLES, BLOCKQRS, POSITION,
-%   W, BEATRANGE, P) labels the QRS deflections and their boundaries.
+%   W, BEATRANGE, P, CONTEXT) labels the QRS deflections and their boundaries.
 %
 %   For each beat (Martinez et al. 2004, sec. II-D, step 2; R. Almeida, PhD thesis):
 %     1. Find the scale-2 extrema on either side of the main QRS mark
@@ -55,64 +55,52 @@ function [position, onsetPeaks] = locateQrsWaves(recordSamples, blockQrs, positi
 %        main wave and on which waves exist.
 %     5. QRS onset/end: waveBoundary on W(:,2) from the first/last
 %        wave peak, within qrsOnsetWindow / qrsOffsetWindow, with threshold
-%        factor Kq (Q wave) or Kron (R/S first), Ks (S last) or Kroff (R/R'
+%        factor qOnsetFactor (Q wave) or rOnsetFactor (R/S first), sOffsetFactor (S last) or rOffsetFactor (R/R'
 %        last). Waves too far from the onset/end are dropped and the
-%        onset/end recomputed (firstwaverestriction, Qwaverestriction,
-%        Rwaverestriction, Rprimarestriction1, Srestriction1,
-%        Srestriction2).
+%        onset/end recomputed. R prime has independent offset limits
+%        relative to the main mark and to R prime itself.
 %
 %   Inputs include recordSamples (recording sample for each row of w),
 %   blockQrs (beat positions in w), position (recording fiducials),
-%   w (excerpt wavelets), beatRange ([first last] beat numbers) and p.
-%   Outputs: the QRS limits and Q, R, S and R prime in record samples,
-%   plus the scale-2 wavelet slope used to locate each QRS onset.
-%
-%   Both R prime offset checks use Rprimarestriction1.
+%   w (excerpt wavelets), beatRange ([first last] beat numbers), public
+%   settings p and the private block context.
+%   Outputs include the QRS limits and Q, R, S and R prime in record
+%   samples, plus the scale-2 slope used to locate each QRS onset.
+
 search = waveletSearch();
-fs = p.freq;
+fs = context.fs;
 
 % Search windows and amplitude thresholds around the main QRS deflection.
-qrsHalfWindow = p.qrsHalfWindow;
-qrsOnsetWindow = p.qrsOnsetWindow;
-qrsOffsetWindow = p.qrsOffsetWindow;
+qrsHalfWindow = p.qrs.halfWindow;
+qrsOnsetWindow = p.qrs.onsetWindow;
+qrsOffsetWindow = p.qrs.offsetWindow;
 
-prePeakWindow = p.prePeakWindow;
-preCrossingWindow = p.preCrossingWindow;
-peakBeforeCrossingWindow = p.peakBeforeCrossingWindow;
-preNotchWindow = peakBeforeCrossingWindow;
-secondPreCrossingWindow = peakBeforeCrossingWindow;
-peakBeforeSecondCrossingWindow = peakBeforeCrossingWindow;
+% For each side, find a crossing from a slope, then a slope from that crossing.
+preCrossingWindow = p.qrs.preCrossingWindow;
+postCrossingWindow = p.qrs.postCrossingWindow;
+preSlopeWindow = p.qrs.preSlopeWindow;
+postSlopeWindow = p.qrs.postSlopeWindow;
+preNotchWindow = p.qrs.preNotchWindow;
+postNotchWindow = p.qrs.postNotchWindow;
+secondPreCrossingWindow = p.qrs.secondPreCrossingWindow;
+secondPostCrossingWindow = p.qrs.secondPostCrossingWindow;
 
-postPeakWindow = p.postPeakWindow;
-postCrossingWindow = p.postCrossingWindow;
-peakAfterCrossingWindow = p.peakAfterCrossingWindow;
-postNotchWindow = p.qrsHalfWindow;
-secondPostCrossingWindow = postCrossingWindow;
-peakAfterSecondCrossingWindow = peakAfterCrossingWindow;
+maxPreDelay = p.qrs.maxPreDelay;
+maxPreSpacing = p.qrs.maxPreSpacing;
+maxPostDelay = p.qrs.maxPostDelay;
+maxPostSpacing = p.qrs.maxPostSpacing;
 
-maxPreDelay = p.farza;
-maxPreSpacing = p.farzaa;
-maxPostDelay = p.farzp;
-maxPostSpacing = p.farzpp;
+maxOnsetDelay = p.qrs.maxOnsetDelay;
 
-maxOnsetDelay = p.firstwaverestriction;
-maxQDelay = p.Qwaverestriction;
-maxRDelay = p.Rwaverestriction;
-maxOffsetFromQrs = p.Rprimarestriction1;
-maxOffsetFromRPrime = p.Rprimarestriction1;   % legacy: p.Rprimarestriction2 is not used
-maxSEndFromQrs = p.Srestriction1;
-maxSEndFromS = p.Srestriction2;
+notchFraction = p.qrs.notchFraction;
+postFraction = p.qrs.postFraction;
+preFraction = p.qrs.preFraction;
+outerPreFraction = p.qrs.outerPreFraction;
+outerPostFraction = p.qrs.outerPostFraction;
 
-notchFraction = p.umbral;
-postFraction = p.umbral1p;
-preFraction = p.umbral1a;
-outerPreFraction = p.umbral2a;
-outerPostFraction = p.umbral2p;
-
-Kron = p.Kron;
-Kroff = p.Kroff;
-Kq = p.Kq;
-Ks = p.Ks;
+rOnsetFactor = p.qrs.rOnsetFactor;
+rOffsetFactor = p.qrs.rOffsetFactor;
+sOffsetFactor = p.qrs.sOffsetFactor;
 % Keep fiducials in excerpt samples until all beats have been delineated.
 missing = nan(1, numel(blockQrs));
 blockMarks = struct('QRSon', missing, 'Q', missing, 'R', missing, 'Rprima', missing, ...
@@ -130,7 +118,7 @@ for i = 1:length(blockQrs)
     rightSlope = ...
         search.adjacentExtremum('after', w(qrs:min(size(w, 1), qrs+round(qrsHalfWindow * fs)), 2), qrs);
     % Padding cannot establish the pair of slopes that labels QRS deflections.
-    support = p.waveletSupport(:, 2);
+    support = context.waveletSupport(:, 2);
     if qrs < support(1) || qrs > support(2) || ...
             (isempty(leftSlope) && qrs - round(qrsHalfWindow * fs) < support(1)) || ...
             (isempty(rightSlope) && qrs + round(qrsHalfWindow * fs) > support(2))
@@ -142,7 +130,7 @@ for i = 1:length(blockQrs)
     % For same-sign slopes, look on both sides for an opposite slope.
     if (sign(leftValue) == sign(rightValue))
         peakOffsets = search.modulusMaxima( ...
-            w(rightSlope + 1:min(rightSlope + round(qrsHalfWindow * fs), size(w, 1)), 2), ...
+            w(rightSlope + 1:min(rightSlope + round(p.qrs.postOppositeWindow * fs), size(w, 1)), 2), ...
             2, 0, -sign(rightValue));
         if peakOffsets
             alternateRight = rightSlope + peakOffsets(1);
@@ -151,7 +139,7 @@ for i = 1:length(blockQrs)
         end
 
         peakOffsets = search.modulusMaxima( ...
-            flipud(w(max(1, leftSlope - round(prePeakWindow * fs)):leftSlope - 1, 2)), ...
+            flipud(w(max(1, leftSlope - round(p.qrs.preOppositeWindow * fs)):leftSlope - 1, 2)), ...
             2, 0, -sign(leftValue));
         if peakOffsets
             alternateLeft = rightSlope - peakOffsets(1);
@@ -183,10 +171,10 @@ for i = 1:length(blockQrs)
 
     % Extend the main slopes over nearby notches of the same polarity.
     leftNotches = search.modulusMaxima( ...
-        flipud(w(max(1, leftSlope - round(prePeakWindow * fs)):leftSlope - 1, 2)), ...
+        flipud(w(max(1, leftSlope - round(p.qrs.prePeakWindow * fs)):leftSlope - 1, 2)), ...
         2, notchFraction * maxSlope, sign(w(leftSlope, 2)));
     rightNotches = search.modulusMaxima( ...
-        w(rightSlope + 1:fix(min(rightSlope + round(postPeakWindow * fs), size(w, 1))), 2), ...
+        w(rightSlope + 1:fix(min(rightSlope + round(p.qrs.postPeakWindow * fs), size(w, 1))), 2), ...
         2, notchFraction * maxSlope, sign(w(rightSlope, 2)));
 
     if ~isempty(leftNotches)
@@ -209,7 +197,7 @@ for i = 1:length(blockQrs)
         preCrossing = leftSlope - crossing;
         if ~isempty(preCrossing)
             peakOffsets = search.modulusMaxima( ...
-                flipud(w(max(1, preCrossing - round(peakBeforeCrossingWindow * fs)):preCrossing, 2)), ...
+                flipud(w(max(1, preCrossing - round(preSlopeWindow * fs)):preCrossing, 2)), ...
                 2, 0, -1);
             if peakOffsets
                 preSlope = preCrossing - peakOffsets(1) + 1;
@@ -241,7 +229,7 @@ for i = 1:length(blockQrs)
 
                 if ~isempty(outerPreCrossing)
                     peakOffsets = search.modulusMaxima( ...
-                        flipud(w(max(1, outerPreCrossing - round(peakBeforeSecondCrossingWindow * fs)):outerPreCrossing, 2)), ...
+                        flipud(w(max(1, outerPreCrossing - round(preSlopeWindow * fs)):outerPreCrossing, 2)), ...
                         2, 0, +1);
                     if peakOffsets
                         outerPreSlope = outerPreCrossing - peakOffsets(1) + 1;
@@ -262,7 +250,7 @@ for i = 1:length(blockQrs)
         postCrossing = rightSlope + crossing;
         if ~isempty(postCrossing)
             peakOffsets = search.modulusMaxima( ...
-                w(postCrossing:min(size(w, 1), postCrossing + round(peakAfterCrossingWindow * fs)), 2), ...
+                w(postCrossing:min(size(w, 1), postCrossing + round(postSlopeWindow * fs)), 2), ...
                 2, 0, +1);
             if peakOffsets
                 postSlope = postCrossing + peakOffsets(1) - 1;
@@ -290,7 +278,7 @@ for i = 1:length(blockQrs)
                 outerPostCrossing = postSlope + crossing;
                 if ~isempty(outerPostCrossing)   % and next peak after zero crossing
                     peakOffsets = search.modulusMaxima( ...
-                        w(outerPostCrossing:min(size(w, 1), outerPostCrossing + round(peakAfterSecondCrossingWindow * fs)), 2), ...
+                        w(outerPostCrossing:min(size(w, 1), outerPostCrossing + round(postSlopeWindow * fs)), 2), ...
                         2, 0, -1);
                     if peakOffsets
                         outerPostSlope = outerPostCrossing + peakOffsets(1) - 1;
@@ -380,7 +368,7 @@ for i = 1:length(blockQrs)
         preCrossing = leftSlope - crossing;
         if ~isempty(preCrossing)
             peakOffsets = search.modulusMaxima( ...
-                flipud(w(max(1, preCrossing - round(peakBeforeCrossingWindow * fs)):preCrossing, 2)), ...
+                flipud(w(max(1, preCrossing - round(preSlopeWindow * fs)):preCrossing, 2)), ...
                 2, 0, +1);
             if peakOffsets
                 preSlope = preCrossing - peakOffsets(1) + 1;
@@ -409,7 +397,7 @@ for i = 1:length(blockQrs)
                 outerPreCrossing = preSlope - crossing;
                 if ~isempty(outerPreCrossing)
                     peakOffsets = search.modulusMaxima( ...
-                        flipud(w(max(1, outerPreCrossing - round(peakBeforeSecondCrossingWindow * fs)):outerPreCrossing, 2)), ...
+                        flipud(w(max(1, outerPreCrossing - round(preSlopeWindow * fs)):outerPreCrossing, 2)), ...
                         2, 0, -1);
                     if peakOffsets
                         outerPreSlope = outerPreCrossing - peakOffsets(1) + 1;
@@ -434,7 +422,7 @@ for i = 1:length(blockQrs)
 
         if ~isempty(postCrossing)
             peakOffsets = search.modulusMaxima( ...
-                w(postCrossing:min(size(w, 1), postCrossing + round(peakAfterCrossingWindow * fs)), 2), ...
+                w(postCrossing:min(size(w, 1), postCrossing + round(postSlopeWindow * fs)), 2), ...
                 2, 0, -1);
             if peakOffsets
                 postSlope = postCrossing + peakOffsets(1) - 1;
@@ -464,7 +452,7 @@ for i = 1:length(blockQrs)
                 outerPostCrossing = postSlope + crossing;
                 if ~isempty(outerPostCrossing)
                     peakOffsets = search.modulusMaxima( ...
-                        w(outerPostCrossing:min(size(w, 1), outerPostCrossing + round(peakAfterSecondCrossingWindow * fs)), 2), ...
+                        w(outerPostCrossing:min(size(w, 1), outerPostCrossing + round(postSlopeWindow * fs)), 2), ...
                         2, 0, +1);
                     if peakOffsets
                         outerPostSlope = outerPostCrossing + peakOffsets(1) - 1;
@@ -534,28 +522,28 @@ for i = 1:length(blockQrs)
 
     end
 
-    onsetFactor = Kq;   % constants used for onset and offset detection
-    offsetFactor = Ks;
+    onsetFactor = p.qrs.qOnsetFactor;   % constants used for onset and offset detection
+    offsetFactor = sOffsetFactor;
 
     % Identify the first wave in the complex
 
     if ~isempty(Q)
         firstWave = Q;
     elseif ~isempty(R)
-        firstWave = R; onsetFactor = Kron;
+        firstWave = R; onsetFactor = rOnsetFactor;
     else
         firstWave = S;
-        onsetFactor = Kron;
+        onsetFactor = rOnsetFactor;
     end
 
     % Identify the last wave in the complex
     if ~isempty(rPrime)
-        lastWave = rPrime; offsetFactor = Kroff;
+        lastWave = rPrime; offsetFactor = rOffsetFactor;
     elseif ~isempty(S)
         lastWave = S;
     else
         lastWave = R;
-        offsetFactor = Kroff;
+        offsetFactor = rOffsetFactor;
     end
 
     % Trace onset and offset from the slopes of the first and last deflections.
@@ -584,11 +572,11 @@ for i = 1:length(blockQrs)
 
     [qrsOnset, onsetLimit] = search.waveBoundary('onset', onsetSlope, ...
         w(max(1, onsetSlope - round(qrsOnsetWindow * fs)):onsetSlope, 2), ...
-            onsetFactor, p.waveletSupport(:, 2));
+            onsetFactor, support);
 
     % Recheck the morphology if the onset is too far from Q or R.
     if ~isempty(Q) && ~isempty(firstWave) && firstWave == Q && Q ~= qrs
-        if ((qrs - onsetLimit) >= maxOnsetDelay * fs) || (Q - onsetLimit >= maxQDelay * fs)
+        if ((qrs - onsetLimit) >= maxOnsetDelay * fs) || (Q - onsetLimit >= p.qrs.maxQDelay * fs)
             firstWave = R;
             if (firstWave == qrs)
                 onsetSlope = leftSlope;
@@ -599,15 +587,15 @@ for i = 1:length(blockQrs)
             end
             % New search
             [qrsOnset, onsetLimit] = search.waveBoundary('onset', onsetSlope, ...
-                w(max(1, onsetSlope - round(qrsOnsetWindow * fs)):onsetSlope, 2), Kron, ...
-                    p.waveletSupport(:, 2));
+                w(max(1, onsetSlope - round(qrsOnsetWindow * fs)):onsetSlope, 2), rOnsetFactor, ...
+                    support);
             Q = [];
         end
     end
 
     if ~isempty(R) && ~isempty(firstWave) && ~isempty(lastWave) && ...
             firstWave == R && lastWave ~= R && qrs ~= R
-        if ((qrs - onsetLimit) > maxOnsetDelay * fs) || (R - onsetLimit >= maxRDelay * fs)
+        if ((qrs - onsetLimit) > maxOnsetDelay * fs) || (R - onsetLimit >= p.qrs.maxRDelay * fs)
 
             %check qrs morphology
             if isempty(rPrime) == 1
@@ -628,7 +616,7 @@ for i = 1:length(blockQrs)
                 onsetSlope = outerPreSlope;
             end
             qrsOnset = search.waveBoundary('onset', onsetSlope, ...
-                w(max(1, onsetSlope - round(qrsOnsetWindow * fs)):onsetSlope, 2), Ks, p.waveletSupport(:, 2));
+                w(max(1, onsetSlope - round(qrsOnsetWindow * fs)):onsetSlope, 2), sOffsetFactor, support);
 
         end
     end
@@ -637,11 +625,12 @@ for i = 1:length(blockQrs)
 
     [qrsOffset, offsetLimit] = search.waveBoundary('offset', offsetSlope, ...
         w(offsetSlope:min(size(w, 1), offsetSlope + round(qrsOffsetWindow * fs)), 2), ...
-            offsetFactor, p.waveletSupport(:, 2));
+            offsetFactor, support);
 
     % Recheck the final deflection if the offset is too far from R prime or S.
     if ~isempty(rPrime) && ~isempty(lastWave) && lastWave == rPrime && rPrime ~= qrs
-        if ((offsetLimit - qrs) > maxOffsetFromQrs * fs) || (offsetLimit - rPrime > maxOffsetFromRPrime * fs)
+        if ((offsetLimit - qrs) > p.qrs.maxOffsetFromQrs * fs) || ...
+                (offsetLimit - rPrime > p.qrs.maxOffsetFromRPrime * fs)
             lastWave = S;
             if (lastWave == qrs)
                 offsetSlope = rightSlope;
@@ -652,13 +641,14 @@ for i = 1:length(blockQrs)
             end
             [qrsOffset, offsetLimit] = search.waveBoundary('offset', offsetSlope, ...
                 w(offsetSlope:min(size(w, 1), offsetSlope + round(qrsOffsetWindow * fs)), 2), ...
-                    offsetFactor, p.waveletSupport(:, 2));
+                    offsetFactor, support);
             rPrime = [];
         end
     end
     if ~isempty(S) && ~isempty(lastWave) && ~isempty(firstWave) && ...
             lastWave == S && firstWave ~= S && S ~= qrs
-        if ((offsetLimit - qrs) > maxSEndFromQrs * fs) || (offsetLimit - S > maxSEndFromS * fs)
+        if ((offsetLimit - qrs) > p.qrs.maxOffsetFromQrsForS * fs) || ...
+                (offsetLimit - S > p.qrs.maxOffsetFromS * fs)
             lastWave = R;
             if (lastWave == qrs)
                 offsetSlope = rightSlope;
@@ -668,7 +658,7 @@ for i = 1:length(blockQrs)
                 offsetSlope = outerPostSlope;
             end
             qrsOffset = search.waveBoundary('offset', offsetSlope, ...
-                w(offsetSlope:min(size(w, 1), offsetSlope + round(qrsOffsetWindow * fs)), 2), Kroff, p.waveletSupport(:, 2));
+                w(offsetSlope:min(size(w, 1), offsetSlope + round(qrsOffsetWindow * fs)), 2), rOffsetFactor, support);
             S = [];
         end
     end

@@ -23,7 +23,8 @@ t = signalsData.time;
 fs = 256;  % Sampling frequency (Hz)
 
 % For one ECG, let wavedet prepare the filters for fs internally.
-[rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs);
+params = waveletparams();
+[rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs, 'Params', params);
 
 
 %% Plot detections on the full ECG
@@ -53,21 +54,22 @@ legend('ECG', 'R peak', 'QRS reference (scale 1 zero crossing)', 'Location', 'be
 % zero crossing between opposite slopes on scale 1. The reference is the
 % sample nearest zero in the crossing pair. It need not be the first R.
 % Dashed levels show the initial excerpt thresholds, before search-back.
-% The annotations describe internal defaults in prepareWavelets. They are
-% not name-value arguments. The shaded interval starts at the reference.
+% The labels use params.detection. The shaded interval starts at the reference.
 beat = 106;
 block = wavelets.blocks(1);
 w = block.coefficients;
 samples = block.first:block.last;
 timeMs = 1000 * (t(samples) - qrsTimes(beat));
 visible = timeMs >= -180 & timeMs <= 320;
-threshold = 0.5 * sqrt(mean(w.^2, 1, 'omitnan'));
-threshold(4) = 2 * threshold(4);
-refractoryMs = 275;  % refrper
-scaleNotes = {'QRS zero crossing   |   timelapthr = 125 ms from the first slope', ...
-              'Nearby extrema   |   pictime = 100 ms on either side', ...
-              'Competing slopes   |   peakRatio = 1.2 for height per sample', ...
-              'Start here   |   nghbhd = 25 ms on either side when linking to finer scales'};
+detection = params.detection;
+threshold = detection.thresholds .* sqrt(mean(w(:, 1:4).^2, 1, 'omitnan'));
+refractoryMs = 1000 * detection.refractoryPeriod;
+scaleNotes = {
+    sprintf('QRS zero crossing   |   crossingWindow = %g ms from the first slope', 1000 * detection.crossingWindow)
+    sprintf('Nearby extrema   |   adjacentPeakWindow = %g ms on either side', 1000 * detection.adjacentPeakWindow)
+    sprintf('Competing slopes   |   redundancyPeakRatio = %g', detection.redundancyPeakRatio)
+    sprintf('Link to finer scales   |   linkHalfWindow = %g ms on either side', 1000 * detection.linkHalfWindow)
+    };
 
 figure('Name', 'WaveDet detection scales', 'Position', [80 80 960 760]);
 layout = tiledlayout(5, 1, 'TileSpacing', 'compact', 'Padding', 'compact');
@@ -80,7 +82,7 @@ xregion(0, refractoryMs, 'FaceColor', qrsColor, 'FaceAlpha', 0.10);
 xline(1000 * (rWaveTimes(beat) - qrsTimes(beat)), '--', 'R', ...
     'Color', rColor, 'LabelOrientation', 'horizontal', 'LabelHorizontalAlignment', 'left');
 xline(0, '-', 'R''', 'LabelOrientation', 'horizontal', 'Color', qrsColor);
-title('After a detection   |   refrper = 275 ms (shaded)');
+title(sprintf('After a detection   |   refractoryPeriod = %g ms (shaded)', refractoryMs));
 ylabel('ECG (a.u.)');
 grid on;
 
@@ -132,7 +134,7 @@ fprintf('%d passes: internal %.3f s, shared bank %.3f s (internal/shared %.2fx).
 recordedBeats = [105 106];
 reversedBeat = recordedBeats(1);
 reversedEcg = -ecg;
-[reversedR, reversedQrs] = wavedet(reversedEcg, fs);
+[reversedR, reversedQrs] = wavedet(reversedEcg, fs, 'Params', params);
 
 detailSignals = {ecg, ecg, reversedEcg};
 detailR = [rWaveTimes(recordedBeats); reversedR(reversedBeat)];

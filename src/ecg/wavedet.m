@@ -18,6 +18,10 @@ function [rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs, varargin)
 %   WAVELETBANK(FS). Omit this option to prepare the filters internally.
 %   The same bank can be used on other ECG recordings sampled at FS.
 %
+%   WAVEDET(..., 'Params', PARAMS) uses all or part of a WAVELETPARAMS
+%   struct. Omitted fields keep their defaults. Pass the same settings to
+%   both functions for consistent QRS morphology. Wavelets store no settings.
+%
 %   Example:
 %     [rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs);
 %     fiducials = wavedel(ecg, fs, qrsTimes, wavelets);
@@ -26,23 +30,25 @@ function [rWaveTimes, qrsTimes, wavelets] = wavedet(ecg, fs, varargin)
 %     r1 = wavedet(ecg1, fs, 'FilterBank', bank);
 %     r2 = wavedet(ecg2, fs, 'FilterBank', bank);
 %
-%   See also WAVELETBANK, WAVEDEL, PANTOMPKINS
+%   See also WAVELETPARAMS, WAVELETBANK, WAVEDEL, PANTOMPKINS
 
-narginchk(2, 4);
+narginchk(2, 6);
 nargoutchk(0, 3);
 
 parser = inputParser;
 addWaveletInputs(parser, mfilename, fs);
 parse(parser, ecg, fs, varargin{:});
+params = waveletparams(parser.Results.Params);
 ecg = double(ecg(:));
 fs = double(fs);
 
-[wavelets, p] = prepareWavelets(ecg, fs, nargout >= 3, [], parser.Results.FilterBank);
+[wavelets, context] = prepareWavelets(ecg, fs, nargout >= 3, [], parser.Results.FilterBank);
 
 % Carry the last QRS and refractory period across overlapping excerpts.
 capacity = round((numel(ecg) - 1) / fs * 2);
 position = struct('qrs', zeros(1, capacity), 'R', nan(1, capacity));
 lastQrs = 1;
+context.currentRefractoryPeriod = params.detection.refractoryPeriod;
 numBeats = 0;
 lastAnnotation = 1;
 annotationType = 0;
@@ -57,14 +63,13 @@ for k = 1:numel(wavelets.blocks)
     end
 
     % Detect QRS complexes using the thresholds of this excerpt.
-    threshold = 0.5 * sqrt(mean(w.^2, 1, 'omitnan'));
-    threshold(4) = 2 * threshold(4);
+    scaleRms = sqrt(mean(w(:, 1:4).^2, 1, 'omitnan'));
     % Keep the excerpt RMS above and exclude padding from peak searches.
     [support, w] = waveletSupport(wavelets.filters, block, w);
-    p.waveletSupport = support - block.first + 1;
-    [position, lastQrs, beatRange, numBeats, blockQrs, p] = ...
-        detectQrsBlock(position, firstNewSample, samples, w, threshold(:), ...
-        lastQrs, numBeats, lastAnnotation, p);
+    context.waveletSupport = support - block.first + 1;
+    [position, lastQrs, beatRange, numBeats, blockQrs, context] = ...
+        detectQrsBlock(position, firstNewSample, samples, w, scaleRms, ...
+        lastQrs, numBeats, lastAnnotation, params, context);
     firstNewSample = block.last;
     if isempty(blockQrs)
         continue;
@@ -72,7 +77,7 @@ for k = 1:numel(wavelets.blocks)
 
     % Use QRS morphology to distinguish R from S or R prime at the main mark.
     [position, lastBeat, lastAnnotation] = delineateQrs(samples, blockQrs, ...
-        position, w, beatRange, p, lastAnnotation, annotationType);
+        position, w, beatRange, params, context, lastAnnotation, annotationType);
     if lastBeat > 0
         if isfinite(position.QRSoff(lastBeat))
             lastAnnotation = position.QRSoff(lastBeat);
@@ -94,32 +99,32 @@ end
 
 
 %% DETECTQRSBLOCK
-function [position, lastQrs, beatRange, numBeats, blockQrs, p] = detectQrsBlock( ...
-    position, firstNewSample, recordSamples, w, thresholds, lastQrs, numBeats, lastAnnotation, p)
+function [position, lastQrs, beatRange, numBeats, blockQrs, context] = detectQrsBlock( ...
+    position, firstNewSample, recordSamples, w, scaleRms, lastQrs, numBeats, lastAnnotation, p, context)
 % DETECTQRSBLOCK Detect the QRS complexes of one excerpt.
 %
-%   [POSITION, LASTQRS, BEATRANGE, NUMBEATS, BLOCKQRS, P] =
-%   DETECTQRSBLOCK(POSITION, FIRSTNEWSAMPLE, RECORDSAMPLES, W, THRESHOLDS,
-%   LASTQRS, NUMBEATS, LASTANNOTATION, P) detects this excerpt's beats.
+%   [POSITION, LASTQRS, BEATRANGE, NUMBEATS, BLOCKQRS, CONTEXT] =
+%   DETECTQRSBLOCK(POSITION, FIRSTNEWSAMPLE, RECORDSAMPLES, W, SCALERMS,
+%   LASTQRS, NUMBEATS, LASTANNOTATION, P, CONTEXT) detects this excerpt's beats.
 %
 %   Detection with the wavelet transform (Martinez et al. 2004, sec. II-D, step 1):
 %     1. Modulus maxima at scale 2^4 above thresholds(4) are followed down to
 %        scales 2^3, 2^2 and 2^1 (largest maximum of the same sign within
-%        +-nghbhd). Each chain is a "maximum line".
+%        +-linkHalfWindow). Each chain is a "maximum line".
 %     2. Lines are discarded if their regularity (log of the modulus at 2^3)
-%        is too low (thmax, thfraction), if they are isolated (intvlthr2) or
-%        redundant (intvlthr1, redundancyWindowFactor, peakRatio), or if there is no
-%        peak around them at scale 2^2 (pictime).
-%     3. Each pair of opposite-sign lines closer than intvlthr1 defines a
+%        is too low (maxLogThreshold, logMargin), if they are isolated (isolationWindow) or
+%        redundant (pairWindow, redundancyWindowFactor, redundancyPeakRatio), or if there is no
+%        peak around them at scale 2^2 (adjacentPeakWindow).
+%     3. Each pair of opposite-sign lines closer than pairWindow defines a
 %        QRS: its fiducial point is the zero crossing of W(:,1) between them
-%        (searched up to timelapthr after the first line).
-%     4. Candidates closer than refrper are resolved keeping the one with
+%        (searched up to crossingWindow after the first line).
+%     4. Candidates closer than refractoryPeriod are resolved keeping the one with
 %        the largest amplitude.
-%     5. Search-back (searchBackQrs, with lower thresholds) in RR intervals
-%        too long (rrmaxlim, rrmaxmaxlim, rrmaxlimsec, minSearchbackWindow), at the
-%        beginning and in a final gap (gapthrs).
-%     6. Beats not complete in this excerpt (pwaveout, twaveout), already
-%        detected in the previous one (refrper) or before the last
+%     5. Search-back (searchBackQrs, with search-back thresholds) in RR intervals
+%        too long (rrRatio, minPreviousRr, maxRr, minWindow), at the
+%        beginning and in a final gap (finalGapRatio).
+%     6. Beats not complete in this excerpt (preBeatContext, postBeatContext), already
+%        detected in the previous one (refractoryPeriod) or before the last
 %        annotation of the previous excerpt (lastAnnotation) are dropped.
 %
 %   Inputs
@@ -127,29 +132,28 @@ function [position, lastQrs, beatRange, numBeats, blockQrs, p] = detectQrsBlock(
 %     firstNewSample  last sample analysed in the previous excerpt
 %     recordSamples   recording sample for each row of w
 %     w               wavelet transform of the excerpt (rows x 5)
-%     thresholds      detection threshold at each scale (5x1)
+%     scaleRms        RMS at scales 1 to 4 before masking
 %     lastQrs         last detected QRS in recording samples
 %     numBeats        number of beats detected so far
 %     lastAnnotation  last annotated sample of the previous excerpt
-%     p               parameters from prepareWavelets
+%     p               public settings from waveletparams
+%     context         sampling frequency, excerpt margins and detector state
 %
 %   Outputs
 %     beatRange       [first last] beat numbers for this excerpt
 %     blockQrs        QRS positions as rows of w
-%     p               refractory period history, updated if adaptation is enabled
+%     context         updated refractory period for the next excerpt
 %     The recording positions, last QRS and beat count are updated as well.
 %
 search = waveletSearch();
-fs = p.freq;
-if p.refractoryReduction >= 1
-    p.refractoryReduction = 0.9;
-end
-
-refractoryPeriod = p.refrper(end);
-peakRatio = p.peakRatio;
+fs = context.fs;
+thresholds = scaleRms .* p.detection.thresholds;
+searchThresholds = scaleRms .* p.searchback.thresholds;
+refractoryPeriod = context.currentRefractoryPeriod;
+redundancyPeakRatio = p.detection.redundancyPeakRatio;
 beatRange = [];
 first = firstNewSample - round(recordSamples(1)) + 1;
-first = max(ceil(fs * p.firstmin), first - ceil(1 * fs));
+first = max(ceil(fs * context.initialExclusion), first - ceil(1 * fs));
 
 % Follow same-polarity modulus maxima from scale 4 down to scale 1.
 % Each column of lines tracks one candidate across the four scales.
@@ -157,7 +161,7 @@ scale4Peaks = search.modulusMaxima(w(:, 4), first, thresholds(4), 0);
 
 if ~isempty(scale4Peaks)
     polarity = sign(w(scale4Peaks, 4))';
-    searchRadius = ceil(fs * p.nghbhd);
+    searchRadius = ceil(fs * p.detection.linkHalfWindow);
     lines = zeros(4, length(scale4Peaks));
     lines(4, :) = scale4Peaks';
     for scale = 3:-1:1
@@ -173,7 +177,7 @@ if ~isempty(scale4Peaks)
                 lines(scale, k) = peaks;
             elseif ~isempty(peaks)
                 amplitudes = abs(w(peaks, scale));
-                if peakRatio > 1 && any(isfinite(amplitudes) & amplitudes > 0)
+                if any(isfinite(amplitudes) & amplitudes > 0)
                     [~, index] = max(amplitudes);
                 else
                     [~, index] = min(abs(center - peaks));
@@ -188,13 +192,13 @@ if ~isempty(scale4Peaks)
     end
     % Reject weak maxima lines using their log magnitude at scale 3.
     logMagnitude = log(abs(w(lines(3, :), 3)));
-    regularityThreshold = min(p.thmax, mean(logMagnitude) - p.thfraction);
+    regularityThreshold = min(p.detection.maxLogThreshold, mean(logMagnitude) - p.detection.logMargin);
     weakLines = find(logMagnitude <= regularityThreshold);
     if ~isempty(weakLines)
         lines(:, weakLines) = [];
         polarity(weakLines) = [];
     end
-    isolationLimit = ceil(p.intvlthr2 * fs);
+    isolationLimit = ceil(p.detection.isolationWindow * fs);
     % Discard lines with no close neighbour on either side.
     isolatedLines = find(((lines(1, 2:end - 1) - lines(1, 1:end - 2)) > isolationLimit) ...
         &      (lines(1, 3:end)- lines(1, 2:end - 1)) > isolationLimit) + 1;
@@ -204,11 +208,11 @@ if ~isempty(scale4Peaks)
     polarity(isolatedLines) = [];
     % Keep the strongest positive line in each redundancy window.
     redundant = false(1, size(lines, 2));
-    pairLimit = ceil(p.intvlthr1 * fs);
+    pairLimit = ceil(p.detection.pairWindow * fs);
     for lineIndex = find(polarity > 0)
         if ~redundant(lineIndex)
-            neighbors = find((lines(3, :) > lines(3, lineIndex) - p.redundancyWindowFactor * pairLimit) ...
-                & (lines(3, :) < lines(3, lineIndex) + p.redundancyWindowFactor * pairLimit) & polarity > 0);
+            neighbors = find((lines(3, :) > lines(3, lineIndex) - p.detection.redundancyWindowFactor * pairLimit) ...
+                & (lines(3, :) < lines(3, lineIndex) + p.detection.redundancyWindowFactor * pairLimit) & polarity > 0);
             if length(neighbors) > 1
                 [~, strongestIndex] = max(abs(w(lines(3, neighbors), 3)));
                 neighbors(strongestIndex) = [];
@@ -229,7 +233,7 @@ if ~isempty(scale4Peaks)
             [bestRatio, bestIndex] = max(heightPerSample);
             otherLines = neighbors;
             heightPerSample(bestIndex) = []; otherLines(bestIndex) = [];
-            if all((bestRatio./heightPerSample) > peakRatio)
+            if all((bestRatio./heightPerSample) > redundancyPeakRatio)
                 redundant(otherLines) = true;
             else
                 [~, nearestIndex] = min(abs(lines(3, lineIndex) - lines(3, neighbors)));
@@ -251,7 +255,7 @@ if ~isempty(scale4Peaks)
             [bestRatio, bestIndex] = max(heightPerSample);
             otherLines = neighbors;
             heightPerSample(bestIndex) = []; otherLines(bestIndex) = [];
-            if all((bestRatio./heightPerSample) > peakRatio)
+            if all((bestRatio./heightPerSample) > redundancyPeakRatio)
                 redundant(otherLines) = true;
             else
                 [~, nearestIndex] = min(abs(lines(3, lineIndex) - lines(3, neighbors)));
@@ -273,12 +277,13 @@ if ~isempty(scale4Peaks)
         polarity = [];
     end
     linesToRemove = false(1, size(lines, 2));
+    peakRadius = round(p.detection.adjacentPeakWindow * fs);
     % Require a nearby scale-2 extremum on at least one side.
     for lineIndex = 1:size(lines, 2)
         center = lines(2, lineIndex);
-        peakBefore = search.adjacentExtremum('before', w(max(1, center - round(p.pictime * fs)):center, 2), center);
+        peakBefore = search.adjacentExtremum('before', w(max(1, center - peakRadius):center, 2), center);
         peakAfter = ...
-            search.adjacentExtremum('after', w(center:min(size(w, 1), center + round(p.pictime * fs)), 2), center);
+            search.adjacentExtremum('after', w(center:min(size(w, 1), center + peakRadius), 2), center);
         if isempty(peakBefore) && isempty(peakAfter)
             linesToRemove(lineIndex) = true;
         end
@@ -286,7 +291,7 @@ if ~isempty(scale4Peaks)
     lines(:, linesToRemove) = [];
     polarity(linesToRemove) = [];
     % Mark each QRS at the scale-1 zero crossing between opposite slopes.
-    crossingWindow = ceil(p.timelapthr * fs);
+    crossingWindow = ceil(p.detection.crossingWindow * fs);
     [blockQrs, candidateAmplitude] = pairQrsSlopes(w(:, 1), lines, polarity, pairLimit, crossingWindow);
 
     % Keep the stronger candidate within each refractory interval.
@@ -303,44 +308,43 @@ if ~isempty(scale4Peaks)
         if length(blockQrs) > 1
             rr = ([max(recordSamples(blockQrs(1)) - lastQrs, blockQrs(1)) blockQrs(2:end) - blockQrs(1:end-1)]);
             medianRr = [rr(1) 0.5*(rr(1) + rr(2)) median([rr(3:end); rr(2:end-1); rr(1:end-2)])];
-            gapStarts = find((rr(2:end) > p.rrmaxlim * medianRr(1:end - 1)) ...
-                & (rr(1:end - 1) > p.rrmaxmaxlim * fs) |  rr(2:end) > p.rrmaxlimsec * fs);
+            gapStarts = find((rr(2:end) > p.searchback.rrRatio * medianRr(1:end - 1)) ...
+                & (rr(1:end - 1) > p.searchback.minPreviousRr * fs) |  rr(2:end) > p.searchback.maxRr * fs);
             % adaptive refractory period (only if refractoryReduction > 0)
-            if p.refractoryReduction > 0 && refractoryPeriod > 0.250
-                while sum(medianRr < refractoryPeriod * fs*4/3)/length(medianRr) > 0.6
-                    refractoryPeriod = refractoryPeriod * p.refractoryReduction;
+            if p.detection.refractoryReduction > 0 && refractoryPeriod > p.detection.adaptationThreshold
+                while sum(medianRr < refractoryPeriod * fs * p.detection.fastRrRatio)/length(medianRr) > p.detection.fastRrFraction
+                    refractoryPeriod = refractoryPeriod * p.detection.refractoryReduction;
                 end
-                if p.refrper(end) ~= refractoryPeriod
-                    p.refrper(end + 1) = refractoryPeriod;
-                    p.refrperdef(end + 1) = recordSamples(blockQrs(1));
-                end
+                context.currentRefractoryPeriod = refractoryPeriod;
             end
             recoveredByGap = cell(1, numel(gapStarts));
             for k = 1:numel(gapStarts)
                 beatIndex = gapStarts(k);
                 searchSamples = ...
                     (blockQrs(beatIndex) + ceil(refractoryPeriod * fs)) : (blockQrs(beatIndex + 1) - ceil(refractoryPeriod * fs));
-                if length(searchSamples) > p.minSearchbackWindow * fs
+                if length(searchSamples) > p.searchback.minWindow * fs
                     recoveredByGap{k} = ...
-                        searchBackQrs(w(searchSamples, :), searchSamples(1), thresholds', regularityThreshold, p);
+                        searchBackQrs(w(searchSamples, :), searchSamples(1), searchThresholds, ...
+                            regularityThreshold, p, context);
                 end
             end
             blockQrs = [blockQrs recoveredByGap{:}];
         else   % only one detection
-            if blockQrs > max(p.gapthrs, ceil(refractoryPeriod * fs))   % initial gap
+            if blockQrs > max(2, ceil(refractoryPeriod * fs))   % initial gap
                 if (~exist('regularityThreshold', 'var') || isnan(regularityThreshold))
-                    regularityThreshold = p.thmax;
+                    regularityThreshold = p.detection.maxLogThreshold;
                 end
                 recoveredQrs = ...
-                    searchBackQrs(w(1:(blockQrs-ceil(refractoryPeriod * fs)), :), 1, thresholds', regularityThreshold, p);
+                    searchBackQrs(w(1:(blockQrs-ceil(refractoryPeriod * fs)), :), 1, searchThresholds, ...
+                        regularityThreshold, p, context);
                 blockQrs = [blockQrs recoveredQrs];
             end
         end
     else   % in case there is no detection, searchback anyway
         if (~exist('regularityThreshold', 'var') || isnan(regularityThreshold))
-            regularityThreshold = p.thmax;
+            regularityThreshold = p.detection.maxLogThreshold;
         end
-        recoveredQrs = searchBackQrs(w, 1, thresholds', regularityThreshold, p);
+        recoveredQrs = searchBackQrs(w, 1, searchThresholds, regularityThreshold, p, context);
         blockQrs = recoveredQrs;
     end
     if ~isempty(blockQrs)
@@ -351,16 +355,17 @@ if ~isempty(scale4Peaks)
         else
             medianRr = 1;
         end
-        if length(w) - blockQrs(end) > p.gapthrs * medianRr
+        if length(w) - blockQrs(end) > p.searchback.finalGapRatio * medianRr
             searchSamples = (blockQrs(end) + ceil(refractoryPeriod * fs) : length(w));
-            if length(searchSamples) > p.minSearchbackWindow * fs
+            if length(searchSamples) > p.searchback.minWindow * fs
                 recoveredQrs = ...
-                    searchBackQrs(w(searchSamples, :), searchSamples(1), thresholds', regularityThreshold, p);
+                    searchBackQrs(w(searchSamples, :), searchSamples(1), searchThresholds, ...
+                        regularityThreshold, p, context);
                 blockQrs = [blockQrs recoveredQrs];
             end
         end
         % The excerpt overlap provides P and T context at the block edges.
-        if (blockQrs(1) <= p.pwaveout * fs)
+        if (blockQrs(1) <= context.preBeatContext * fs)
             blockQrs(1) = [];
         end
         % Exclude beats already annotated in the previous excerpt.
@@ -371,7 +376,7 @@ if ~isempty(scale4Peaks)
             if recordSamples(blockQrs(1)) <= lastAnnotation
                 blockQrs(1) = [];
             end
-            if (length(w) - blockQrs(end) < p.twaveout * fs)   % T wave not inside this excerpt:
+            if (length(w) - blockQrs(end) < context.postBeatContext * fs)   % T wave not inside this excerpt:
                 blockQrs(end) = [];   % the beat is detected in the next one
             end
             if ~isempty(blockQrs)
@@ -389,38 +394,28 @@ end
 
 
 %% SEARCHBACKQRS
-function recoveredQrs = searchBackQrs(w, firstSample, thresholds, regularityThreshold, p)
+function recoveredQrs = searchBackQrs(w, firstSample, thresholds, regularityThreshold, p, context)
 % SEARCHBACKQRS Search back for missed QRS complexes.
 %
 %   RECOVEREDQRS = SEARCHBACKQRS(W, FIRSTSAMPLE, THRESHOLDS,
-%   REGULARITYTHRESHOLD, P) repeats QRS detection in a gap
-%   with lower thresholds:
-%     - the thresholds are halved (scale 2^4: divided by 4),
-%     - the regularity threshold is REGULARITYTHRESHOLD - P.searchbackRegularityMargin,
-%     - redundancy is checked within P.searchbackRedundancyFactor * intvlthr1.
-%   Isolated lines (more than intvlthr2 from their neighbours), a single
-%   line, or two lines too far apart are discarded; lines without a peak
-%   at scale 2^2 within pictime are discarded; candidates closer than
-%   p.refrper(end) keep the largest one.
+%   REGULARITYTHRESHOLD, P, CONTEXT) repeats QRS detection in a gap
+%   with independent RMS multipliers, log margin and redundancy window.
+%   Require adjacent scale-2 extrema on both sides during search-back.
 %
 %   W             wavelet transform of the search interval (rows x 5)
 %   FIRSTSAMPLE   first row of the search interval in the excerpt
-%   THRESHOLDS    detection thresholds for the excerpt (1x5)
+%   THRESHOLDS    detection thresholds for the excerpt (1x4)
 %   RECOVEREDQRS  recovered QRS positions in excerpt samples
 %
 search = waveletSearch();
-fs = p.freq;
+fs = context.fs;
 
-searchbackRegularityMargin = p.searchbackRegularityMargin;
-peakRatio = p.peakRatio;
-crossingWindow = ceil(p.timelapthr * fs);
-
-% Halve all scale thresholds and halve the scale-4 threshold once more.
-thresholds = thresholds/2;
-thresholds(4) = thresholds(4)/2;
+logMargin = p.searchback.logMargin;
+redundancyPeakRatio = p.detection.redundancyPeakRatio;
+crossingWindow = ceil(p.detection.crossingWindow * fs);
 
 scale4Peaks = search.modulusMaxima(w(:, 4), 2, thresholds(4), 0);
-searchRadius = ceil(fs * p.nghbhd);
+searchRadius = ceil(fs * p.detection.linkHalfWindow);
 
 % Each column follows one candidate from scale 4 to the finer scales.
 lines = zeros(4, length(scale4Peaks));
@@ -442,7 +437,7 @@ for scale = 3:-1:1
         elseif ~isempty(peaks)
             amplitudes = abs(w(peaks, scale));
             % Search-back follows the strongest peak only if it stands alone.
-            if nnz(max(amplitudes)./amplitudes < peakRatio) == 1
+            if nnz(max(amplitudes)./amplitudes < p.searchback.peakRatio) == 1
                 [~, index] = max(amplitudes);
             else
                 [~, index] = min(abs(center - peaks));
@@ -457,11 +452,11 @@ end
 
 % Reject weak maxima lines using the lower search-back threshold.
 logMagnitude = log(abs(w(lines(3, :), 3)));
-weakLines = find(logMagnitude <= regularityThreshold - searchbackRegularityMargin);
+weakLines = find(logMagnitude <= regularityThreshold - logMargin);
 lines(:, weakLines) = [];
 polarity(weakLines) = [];
 
-isolationLimit = ceil(p.intvlthr2 * fs);
+isolationLimit = ceil(p.detection.isolationWindow * fs);
 
 if size(lines, 2) > 2
     isolatedLines = find(((lines(1, 2:end - 1) - lines(1, 1:end - 2)) > isolationLimit) ...
@@ -487,12 +482,12 @@ end
 
 % Keep the strongest positive line in each redundancy window.
 redundant = false(1, size(lines, 2));
-pairLimit = ceil(p.intvlthr1 * fs);
+pairLimit = ceil(p.detection.pairWindow * fs);
 
 for lineIndex = find(polarity > 0)
     if ~redundant(lineIndex)
-        neighbors = find((lines(3, :) > lines(3, lineIndex) - p.searchbackRedundancyFactor * pairLimit) ...
-            & (lines(3, :) < lines(3, lineIndex) + p.searchbackRedundancyFactor * pairLimit) & polarity > 0);
+        neighbors = find((lines(3, :) > lines(3, lineIndex) - p.searchback.redundancyWindowFactor * pairLimit) ...
+            & (lines(3, :) < lines(3, lineIndex) + p.searchback.redundancyWindowFactor * pairLimit) & polarity > 0);
         if length(neighbors) > 1
             [~, strongestIndex] = max(abs(w(lines(3, neighbors), 3)));
             neighbors(strongestIndex) = [];
@@ -515,7 +510,7 @@ for lineIndex = find(polarity > 0)
         [bestRatio, bestIndex] = max(heightPerSample);
         otherLines = neighbors;
         heightPerSample(bestIndex) = []; otherLines(bestIndex) = [];
-        if all((bestRatio./heightPerSample) > peakRatio)
+        if all((bestRatio./heightPerSample) > redundancyPeakRatio)
             redundant(otherLines) = true;
         else
             [~, nearestIndex] = min(abs(lines(3, lineIndex) - lines(3, neighbors)));
@@ -537,7 +532,7 @@ for lineIndex = find(polarity < 0)
         [bestRatio, bestIndex] = max(heightPerSample);
         otherLines = neighbors;
         heightPerSample(bestIndex) = []; otherLines(bestIndex) = [];
-        if all((bestRatio./heightPerSample) > peakRatio)
+        if all((bestRatio./heightPerSample) > redundancyPeakRatio)
             redundant(otherLines) = true;
         else
             [~, nearestIndex] = min(abs(lines(3, lineIndex) - lines(3, neighbors)));
@@ -563,12 +558,13 @@ if size(lines, 2) < 2
 end
 
 linesToRemove = false(1, size(lines, 2));
+peakRadius = round(p.detection.adjacentPeakWindow * fs);
 % During search-back, require a scale-2 extremum on both sides.
 for lineIndex = 1:size(lines, 2)
     center = lines(2, lineIndex);
-    peakBefore = search.adjacentExtremum('before', w(max(1, center - round(p.pictime * fs)):center, 2), center);
+    peakBefore = search.adjacentExtremum('before', w(max(1, center - peakRadius):center, 2), center);
     peakAfter = ...
-        search.adjacentExtremum('after', w(center:min(size(w, 1), center + round(p.pictime * fs)), 2), center);
+        search.adjacentExtremum('after', w(center:min(size(w, 1), center + peakRadius), 2), center);
 
     if isempty(peakBefore) || isempty(peakAfter)
         linesToRemove(lineIndex) = true;
@@ -582,7 +578,8 @@ polarity(linesToRemove) = [];
 [candidateSamples, candidateAmplitude] = pairQrsSlopes(w(:, 1), lines, polarity, pairLimit, crossingWindow);
 
 % Keep the stronger candidate within each refractory interval.
-candidateSamples = resolveRefractoryPeriod(candidateSamples, candidateAmplitude, ceil(p.refrper(end) * fs));
+candidateSamples = resolveRefractoryPeriod(candidateSamples, candidateAmplitude, ...
+    ceil(context.currentRefractoryPeriod * fs));
 recoveredQrs = candidateSamples + firstSample - 1;
 end
 

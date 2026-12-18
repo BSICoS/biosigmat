@@ -21,8 +21,9 @@ fs = 256;  % Sampling frequency (Hz)
 
 % Use the principal QRS mark so a beat without an R wave can be delineated.
 % Pass the detector's wavelets to reuse the coefficients for this recording.
-[~, qrsTimes, wavelets] = wavedet(ecg, fs);
-fiducials = wavedel(ecg, fs, qrsTimes, wavelets);
+params = waveletparams();
+[~, qrsTimes, wavelets] = wavedet(ecg, fs, 'Params', params);
+fiducials = wavedel(ecg, fs, qrsTimes, wavelets, 'Params', params);
 
 
 %% Plot the fiducials on the full ECG
@@ -79,11 +80,10 @@ linkaxes(ax, 'x');
 xlim(ax(1), [t(1) t(end)]);
 
 %% Relate the delineation settings to one beat
-% The shaded bands illustrate nominal windows from prepareWavelets, in ms.
-% These are internal defaults, not input arguments. The actual searches
+% The shaded bands illustrate nominal windows in ms. The actual searches
 % also respect nearby waves, RR intervals and the available filter support.
-% For example, P starts no earlier than the previous T end. The T search
-% must also clear the QRS end and minTDelayAfterS (50 ms after S).
+% P starts no earlier than the previous T end. The T search must also
+% clear the QRS end and the delay after S set by params.t.minDelayAfterS.
 beat = 104;
 reference = fiducials.qrsTimes(beat);
 block = wavelets.blocks(1);
@@ -91,9 +91,13 @@ samples = block.first:block.last;
 timeMs = 1000 * (t(samples) - reference);
 visible = timeMs >= -420 & timeMs <= 420;
 qrsOnsetMs = 1000 * (fiducials.qrsOnsetTimes(beat) - reference);
-pWindow = qrsOnsetMs + [-340 -50];  % pWindowLookback, pMarginBeforeQrs
-qrsWindow = [-100 100];             % qrsHalfWindow
-tStart = 100;                       % minTDelayAfterQrs
+pAnchor = qrsOnsetMs;
+if isnan(pAnchor) || pAnchor >= 0
+    pAnchor = -1000 * params.p.marginBeforeQrs;
+end
+pWindow = pAnchor - 1000 * [params.p.windowLookback params.p.marginBeforeQrs];
+qrsWindow = 1000 * [-1 1] * params.qrs.halfWindow;
+tStart = 1000 * params.t.minDelayAfterQrs;
 pColor = [0.09 0.43 0.72];
 qrsColor = [0 0.45 0.40];
 tColor = [0.80 0.34 0.06];
@@ -108,10 +112,15 @@ plot(timeMs(visible), ecg(samples(visible)), 'Color', [0.25 0.25 0.25]);
 hold on;
 peaks = [fiducials.pWaveTimes(beat) fiducials.rWaveTimes(beat) fiducials.tWaveTimes(beat)];
 peakMs = 1000 * (peaks - reference);
-plot(peakMs, ecg(round(peaks * fs) + 1), 'ko', 'MarkerSize', 5);
-text(peakMs + 10, ecg(round(peaks * fs) + 1), {'P', 'R', 'T'}, 'FontWeight', 'bold');
-xline(qrsOnsetMs, ':', 'QRS onset', 'LabelOrientation', 'horizontal', ...
-    'LabelHorizontalAlignment', 'left');
+labels = {'P', 'R', 'T'};
+present = isfinite(peaks);
+amplitudes = ecg(round(peaks(present) * fs) + 1);
+plot(peakMs(present), amplitudes, 'ko', 'MarkerSize', 5);
+text(peakMs(present) + 10, amplitudes, labels(present), 'FontWeight', 'bold');
+if isfinite(qrsOnsetMs)
+    xline(qrsOnsetMs, ':', 'QRS onset', 'LabelOrientation', 'horizontal', ...
+        'LabelHorizontalAlignment', 'left');
+end
 ylim padded;
 ylabel('ECG (a.u.)');
 grid on;
@@ -119,15 +128,18 @@ grid on;
 % Scale 2 sets QRS morphology. Scale 3 is the first choice for T crossings.
 % For P and T, try scale 4 first and scale 5 if the primary search fails.
 % The dashed segments show the magnitude tests for this interior beat.
-% To inspect boundaries, check pBoundaryWindow (100 ms), qrsOnsetWindow
-% and qrsOffsetWindow (80 ms each), and tBoundaryWindow (120 ms).
-% These windows start at the outer slopes, not at the ECG peaks.
+% For boundaries, inspect p.boundaryWindow, qrs.onsetWindow,
+% qrs.offsetWindow and t.boundaryWindow relative to the outer slopes.
 % P requires both slopes above threshold. T requires at least one.
 qrsRows = round(fiducials.qrsTimes(beat-1:beat+1) * fs) + 2 - block.first;
-scaleNotes = {'QRS slopes   |   qrsHalfWindow = 100 ms on either side', ...
-    'Primary T crossing   |   crossingScale = 3, minTDelayAfterQrs = 100 ms', ...
-    'P and T slopes   |   pDetectionFraction = 0.02, tDetectionFraction = 0.25', ...
-    'Fallback slopes   |   pWindowLookback = 340 ms, pMarginBeforeQrs = 50 ms before QRS onset'};
+scaleNotes = {
+    sprintf('QRS slopes   |   qrs.halfWindow = %g ms on either side', qrsWindow(2))
+    sprintf('Primary T crossing   |   t.minDelayAfterQrs = %g ms', tStart)
+    sprintf('P and T slopes   |   p.detectionFraction = %g, t.detectionFraction = %g', ...
+        params.p.detectionFraction, params.t.detectionFraction)
+    sprintf('Fallback   |   p.windowLookback = %g ms, p.marginBeforeQrs = %g ms', ...
+        1000 * params.p.windowLookback, 1000 * params.p.marginBeforeQrs)
+    };
 for scale = 2:5
     ax(scale) = nexttile;
     detail = block.coefficients(:, scale);
@@ -138,13 +150,13 @@ for scale = 2:5
         xline(0, 'Color', qrsColor);
     else
         xline(tStart, '--', 'Color', tColor);
-        xline(peakMs(3), 'Color', tColor);
+        if present(3), xline(peakMs(3), 'Color', tColor); end
     end
     if scale >= 4
         xregion(pWindow(1), pWindow(2), 'FaceColor', pColor, 'FaceAlpha', 0.10);
-        xline(peakMs(1), 'Color', pColor);
-        pLevel = 0.02 * rms(detail(qrsRows(1):qrsRows(2)));
-        tLevel = 0.25 * rms(detail(qrsRows(2):qrsRows(3)));
+        if present(1), xline(peakMs(1), 'Color', pColor); end
+        pLevel = params.p.detectionFraction * rms(detail(qrsRows(1):qrsRows(2)));
+        tLevel = params.t.detectionFraction * rms(detail(qrsRows(2):qrsRows(3)));
         plot(pWindow, pLevel * [1 -1; 1 -1], '--', 'Color', pColor);
         plot([tStart 420], tLevel * [1 -1; 1 -1], '--', 'Color', tColor);
     end

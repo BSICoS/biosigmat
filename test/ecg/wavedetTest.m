@@ -16,7 +16,12 @@ classdef wavedetTest < matlab.unittest.TestCase
             c = loadBiosiglibConformanceCase(caseId);
             ecg = loadBiosiglibConformanceInput(c, 'ecg');
             fs = loadBiosiglibConformanceInput(c, 'sampling_frequency');
-            [r, qrs] = wavedet(ecg, fs);
+            options = {};
+            if isfield(c.parameters, 'params')
+                params.detection.refractoryPeriod = c.parameters.params.detection.refractory_period;
+                options = {'Params', params};
+            end
+            [r, qrs] = wavedet(ecg, fs, options{:});
             verifyBiosiglibExpectedOutputs(tc, struct('r_wave_times', r, 'qrs_times', qrs), c);
         end
 

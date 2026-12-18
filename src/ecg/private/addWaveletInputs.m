@@ -2,13 +2,14 @@ function addWaveletInputs(parser, name, fs)
 % ADDWAVELETINPUTS Register the ECG and sampling frequency for WaveDet.
 %
 %   ADDWAVELETINPUTS(PARSER, NAME, FS) registers the ECG, sampling frequency
-%   and optional filter bank for that sampling frequency.
+%   optional settings and a filter bank for that sampling frequency.
 
 parser.FunctionName = name;
 addRequired(parser, 'ecg', @(x) isnumeric(x) && isreal(x) && isvector(x) && ...
     ~isempty(x) && all(isfinite(x(:))));
 addRequired(parser, 'fs', @(x) isnumeric(x) && isreal(x) && isscalar(x) && ...
     isfinite(x) && x > 0);
+addParameter(parser, 'Params', struct());
 addParameter(parser, 'FilterBank', [], @(bank) isMatchingBank(bank, fs));
 end
 

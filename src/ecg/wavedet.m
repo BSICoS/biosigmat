@@ -355,7 +355,7 @@ if ~isempty(scale4Peaks)
         else
             medianRr = 1;
         end
-        if length(w) - blockQrs(end) > p.searchback.finalGapRatio * medianRr
+        if length(w) - blockQrs(end) > p.searchback.finalGapRatio * medianRr(end)
             searchSamples = (blockQrs(end) + ceil(refractoryPeriod * fs) : length(w));
             if length(searchSamples) > p.searchback.minWindow * fs
                 recoveredQrs = ...

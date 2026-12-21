@@ -4,6 +4,20 @@ This file is the authoritative release history. GitHub Releases reuse the corres
 
 ## Unreleased
 
+## 2.1.0 - 2026-12-21
+
+- Added `wavedet` for ECG beat detection and `wavedel` for delineating supplied beat times, with optional wavelet reuse.
+
+- Added `waveletbank` to reuse filters across ECGs sampled at the same frequency via `FilterBank`, and `waveletparams` to inspect defaults or override individual settings via `Params` in `wavedet` and `wavedel`.
+
+### Upgrading from 0.3.1
+
+- Use `pulsedet`, `pulsedel` and `pulsenv` in place of `pulsedetection`, `pulsedelineation` and `pulseenvelopes`.
+- Replace `tidalvolume(resp, minSamples)` with `tidalvolume(resp, fs, minSamples/fs)`. Both crossing separation and `MaxGap` are in seconds.
+- Pass `minSegmentSeparation` to `hjorthArtifacts` in seconds. It defaults to zero. Windows containing NaNs are excluded. Hjorth activity now measures mean-square power.
+- Remove `MinProminence` and `MinSeparation` from `localmax` calls. The graphical slider utility has been removed.
+- Supply a finite spectrum to `peakedness`. Automatic bands are no longer restricted to 0.15–0.8 Hz.
+
 ## 2.0.0-beta - 2026-11-20
 
 - Breaking: `tidalvolume` now requires the sampling frequency. Replace `tidalvolume(resp, minSamples)` with `tidalvolume(resp, fs, minSamples/fs)`. Crossing separation and optional `MaxGap` are in seconds; complete cycles and their envelopes interpolate independently.

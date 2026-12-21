@@ -20,6 +20,6 @@ parser = inputParser;
 parser.FunctionName = 'biosigmat.version';
 parse(parser);
 
-versionNumber = '2.0.0-beta';
+versionNumber = '2.1.0';
 
 end

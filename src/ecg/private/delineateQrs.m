@@ -71,33 +71,12 @@ search = waveletSearch();
 fs = context.fs;
 
 % Search windows and amplitude thresholds around the main QRS deflection.
-qrsHalfWindow = p.qrs.halfWindow;
 qrsOnsetWindow = p.qrs.onsetWindow;
 qrsOffsetWindow = p.qrs.offsetWindow;
 
-% For each side, find a crossing from a slope, then a slope from that crossing.
-preCrossingWindow = p.qrs.preCrossingWindow;
-postCrossingWindow = p.qrs.postCrossingWindow;
-preSlopeWindow = p.qrs.preSlopeWindow;
-postSlopeWindow = p.qrs.postSlopeWindow;
-preNotchWindow = p.qrs.preNotchWindow;
-postNotchWindow = p.qrs.postNotchWindow;
-secondPreCrossingWindow = p.qrs.secondPreCrossingWindow;
-secondPostCrossingWindow = p.qrs.secondPostCrossingWindow;
-
-maxPreDelay = p.qrs.maxPreDelay;
-maxPreSpacing = p.qrs.maxPreSpacing;
-maxPostDelay = p.qrs.maxPostDelay;
-maxPostSpacing = p.qrs.maxPostSpacing;
-
 maxOnsetDelay = p.qrs.maxOnsetDelay;
 
-notchFraction = p.qrs.notchFraction;
-postFraction = p.qrs.postFraction;
-preFraction = p.qrs.preFraction;
-outerPreFraction = p.qrs.outerPreFraction;
-outerPostFraction = p.qrs.outerPostFraction;
-
+support = context.waveletSupport(:, 2);
 rOnsetFactor = p.qrs.rOnsetFactor;
 rOffsetFactor = p.qrs.rOffsetFactor;
 sOffsetFactor = p.qrs.sOffsetFactor;
@@ -108,419 +87,19 @@ blockMarks = struct('QRSon', missing, 'Q', missing, 'R', missing, 'Rprima', miss
 onsetPeaks = missing;
 for i = 1:length(blockQrs)
     qrs = blockQrs(i);
-    Q = []; S = []; rPrime = []; outerPreCrossing = []; postCrossing = []; outerPostCrossing = [];
-    % Round the window samples after clipping both limits to the excerpt.
-    slopeSamples = max(qrs - qrsHalfWindow * fs, 1):min(size(w, 1), qrs + qrsHalfWindow * fs);
-    maxSlope = max(abs(w(round(slopeSamples), 2)));
-
-    % Locate the slopes flanking the main QRS mark at scale 2.
-    leftSlope = search.adjacentExtremum('before', w(max(qrs-round(qrsHalfWindow * fs), 1):qrs, 2), qrs);
-    rightSlope = ...
-        search.adjacentExtremum('after', w(qrs:min(size(w, 1), qrs+round(qrsHalfWindow * fs)), 2), qrs);
-    % Padding cannot establish the pair of slopes that labels QRS deflections.
-    support = context.waveletSupport(:, 2);
-    if qrs < support(1) || qrs > support(2) || ...
-            (isempty(leftSlope) && qrs - round(qrsHalfWindow * fs) < support(1)) || ...
-            (isempty(rightSlope) && qrs + round(qrsHalfWindow * fs) > support(2))
-        continue;
-    end
-    leftValue = w(leftSlope, 2);   % Amplitudes of leftSlope and rightSlope at scale 2
-    rightValue = w(rightSlope, 2);
-
-    % For same-sign slopes, look on both sides for an opposite slope.
-    if (sign(leftValue) == sign(rightValue))
-        peakOffsets = search.modulusMaxima( ...
-            w(rightSlope + 1:min(rightSlope + round(p.qrs.postOppositeWindow * fs), size(w, 1)), 2), ...
-            2, 0, -sign(rightValue));
-        if peakOffsets
-            alternateRight = rightSlope + peakOffsets(1);
-        else
-            alternateRight = [];
-        end
-
-        peakOffsets = search.modulusMaxima( ...
-            flipud(w(max(1, leftSlope - round(p.qrs.preOppositeWindow * fs)):leftSlope - 1, 2)), ...
-            2, 0, -sign(leftValue));
-        if peakOffsets
-            alternateLeft = rightSlope - peakOffsets(1);
-        else
-            alternateLeft = [];
-        end
-
-        if isempty(alternateRight)
-            if isempty(alternateLeft)
-                % Nothing
-            else
-                leftSlope = alternateLeft; leftValue = w(alternateLeft, 2);
-            end
-        else
-            if isempty(alternateLeft)
-                rightSlope = alternateRight; rightValue = w(alternateRight, 2);
-            else
-                if abs(w(alternateRight, 2)) > abs(w(alternateLeft, 2))
-                    rightSlope = alternateRight;
-                    rightValue = w(alternateRight, 2);
-                else
-                    leftSlope = alternateLeft;
-                    leftValue = w(alternateLeft, 2);
-                end
-            end
-        end
-
+    [leftSlope, rightSlope, maxSlope, positive, supported] = flankingSlopes( ...
+        qrs, w, support, fs, p.qrs);
+    if ~supported
+        continue
     end
 
-    % Extend the main slopes over nearby notches of the same polarity.
-    leftNotches = search.modulusMaxima( ...
-        flipud(w(max(1, leftSlope - round(p.qrs.prePeakWindow * fs)):leftSlope - 1, 2)), ...
-        2, notchFraction * maxSlope, sign(w(leftSlope, 2)));
-    rightNotches = search.modulusMaxima( ...
-        w(rightSlope + 1:fix(min(rightSlope + round(p.qrs.postPeakWindow * fs), size(w, 1))), 2), ...
-        2, notchFraction * maxSlope, sign(w(rightSlope, 2)));
-
-    if ~isempty(leftNotches)
-        leftNotches = leftSlope - leftNotches(end);
-        leftSlope = leftNotches;
-        leftValue = max(w(leftNotches, 2), leftValue);
-    end
-
-    if ~isempty(rightNotches)
-        rightNotches = rightSlope + rightNotches(end);
-        rightSlope = rightNotches;
-        rightValue = max(rightValue, w(rightNotches, 2));
-    end
-
-    % The sign of the flanking slopes determines the polarity of the main wave.
-
-    if ~isempty(leftValue) && ~isempty(rightValue) && leftValue > 0 && rightValue < 0
-        crossing = ...
-            search.zeroCrossing(flipud(w(max(1, leftSlope - round(preCrossingWindow * fs)):leftSlope - 1, 1)));
-        preCrossing = leftSlope - crossing;
-        if ~isempty(preCrossing)
-            peakOffsets = search.modulusMaxima( ...
-                flipud(w(max(1, preCrossing - round(preSlopeWindow * fs)):preCrossing, 2)), ...
-                2, 0, -1);
-            if peakOffsets
-                preSlope = preCrossing - peakOffsets(1) + 1;
-            else
-                preSlope = [];
-            end
-            preValue = w(preSlope, 2);
-
-            % For a notched slope, use the outer peak and the larger magnitude.
-            peakOffsets = search.modulusMaxima( ...
-                flipud(w(max(1, preSlope - round(preNotchWindow * fs)):preSlope - 1, 2)), ...
-                2, outerPreFraction * maxSlope, sign(w(preSlope, 2)));
-            if ~isempty(peakOffsets)
-                peakOffsets = preSlope - peakOffsets(end);
-                preSlope = peakOffsets;
-                preValue = sign(w(peakOffsets, 2)) * max(abs(preValue), abs(w(peakOffsets, 2)));
-            end
-
-            if isempty(preSlope) || preValue > 0 || abs(preValue) < preFraction * maxSlope
-                preCrossing = [];
-            end
-
-            if ~isempty(preCrossing)
-                % Look for a second crossing before the first deflection.
-
-                crossing = ...
-                    search.zeroCrossing(flipud(w(max(1, preSlope - round(secondPreCrossingWindow * fs)):preSlope - 1, 1)));
-                outerPreCrossing = preSlope - crossing;
-
-                if ~isempty(outerPreCrossing)
-                    peakOffsets = search.modulusMaxima( ...
-                        flipud(w(max(1, outerPreCrossing - round(preSlopeWindow * fs)):outerPreCrossing, 2)), ...
-                        2, 0, +1);
-                    if peakOffsets
-                        outerPreSlope = outerPreCrossing - peakOffsets(1) + 1;
-                    else
-                        outerPreSlope = [];
-                    end
-                    outerPreValue = w(outerPreSlope, 2);
-                    if isempty(outerPreSlope) || outerPreValue < 0 || abs(outerPreValue) < outerPreFraction * maxSlope
-                        outerPreCrossing = [];
-                    end
-                end
-            end
-        end
-
-        % Repeat the search after the main wave for later QRS deflections.
-        crossing = ...
-            search.zeroCrossing(w(rightSlope + 1:min(size(w, 1), rightSlope + round(postCrossingWindow * fs)), 1));
-        postCrossing = rightSlope + crossing;
-        if ~isempty(postCrossing)
-            peakOffsets = search.modulusMaxima( ...
-                w(postCrossing:min(size(w, 1), postCrossing + round(postSlopeWindow * fs)), 2), ...
-                2, 0, +1);
-            if peakOffsets
-                postSlope = postCrossing + peakOffsets(1) - 1;
-            else
-                postSlope = [];
-            end
-            postValue = w(postSlope, 2);
-
-            % Use the outer slope of a notch and retain the larger magnitude.
-            peakOffsets = search.modulusMaxima( ...
-                w(postSlope + 1:min(size(w, 1), postSlope + round(postNotchWindow * fs)), 2), ...
-                2, outerPostFraction * maxSlope, sign(w(postSlope, 2)));
-            if ~isempty(peakOffsets)
-                peakOffsets = postSlope + peakOffsets(end);
-                postSlope = peakOffsets;
-                postValue = sign(w(peakOffsets, 2)) * max(abs(postValue), abs(w(peakOffsets, 2)));
-            end
-
-            if isempty(postSlope) || postValue < 0 || abs(postValue) < postFraction * maxSlope
-                postCrossing = [];
-            end
-            if ~isempty(postCrossing)
-                crossing = ...
-                    search.zeroCrossing(w(postSlope + 1:min(size(w, 1), postSlope + round(secondPostCrossingWindow * fs)), 1));
-                outerPostCrossing = postSlope + crossing;
-                if ~isempty(outerPostCrossing)   % and next peak after zero crossing
-                    peakOffsets = search.modulusMaxima( ...
-                        w(outerPostCrossing:min(size(w, 1), outerPostCrossing + round(postSlopeWindow * fs)), 2), ...
-                        2, 0, -1);
-                    if peakOffsets
-                        outerPostSlope = outerPostCrossing + peakOffsets(1) - 1;
-                    else
-                        outerPostSlope = [];
-                    end
-
-                    outerPostValue = w(outerPostSlope, 2);
-                    if isempty(outerPostSlope) || outerPostValue > 0 || abs(outerPostValue) < outerPostFraction * maxSlope
-                        outerPostCrossing = [];
-                    end
-                end
-            end
-        end
-
-        % Reject isolated crossings too far from the main mark or their neighbour.
-        if (isempty(outerPreCrossing)) & (qrs - preCrossing) > round(maxPreDelay * fs)
-            preCrossing = [];
-        end
-
-        if ~isempty(outerPreCrossing) & (preCrossing - outerPreCrossing) > round( maxPreSpacing * fs)
-            outerPreCrossing = [];
-        end
-
-        if isempty(outerPostCrossing) & (postCrossing - qrs) > round(maxPostDelay * fs)
-            postCrossing = [];
-        end
-        if ~isempty(outerPostCrossing) & (outerPostCrossing - postCrossing) > round(maxPostSpacing * fs)
-            outerPostCrossing = [];
-        end
-
-        % Label the deflections around a positive main wave.
-        if isempty(preCrossing)
-            R = qrs; S = postCrossing; rPrime = outerPostCrossing;   % RSR' or RS or R
-
-        elseif isempty(postCrossing)
-            if ~isempty(outerPreCrossing)
-                R = outerPreCrossing; S = preCrossing; rPrime = qrs;   % RSR'
-            else
-                Q = preCrossing; R = qrs;   % QR
-            end
-        else
-            if (~isempty(outerPostCrossing)) && (~isempty(outerPreCrossing))
-                if (abs(outerPreValue) > abs(outerPostValue))   % Discard the weaker outer wave.
-                    outerPostCrossing = [];
-                else
-                    outerPreCrossing = [];
-                end
-            end
-            % Now there are no more than 4 possible waves
-            if ~isempty(outerPostCrossing) && (isempty(outerPreCrossing))
-                if abs(outerPostValue) > abs(preValue)
-                    R = qrs; S = postCrossing; rPrime = outerPostCrossing;   % RSR'
-                else
-                    Q = preCrossing; R = qrs; S = postCrossing;   % QRS
-                end
-            elseif ~isempty(outerPreCrossing) && isempty(outerPostCrossing)
-                if abs(outerPreValue) > abs(postValue)
-                    R = outerPreCrossing; S = preCrossing; rPrime = qrs;   % RSR'
-                else
-                    Q = preCrossing; R = qrs; S = postCrossing;   % QRS
-                end
-            elseif preCrossing ~= qrs && postCrossing ~= qrs
-                Q = preCrossing; R = qrs; S = postCrossing;   % QRS
-            else
-                if preCrossing == qrs
-                  if preValue < 0
-                     Q = preCrossing; R = postCrossing;
-                  else
-                     R = preCrossing; S = postCrossing;
-                  end
-                else
-                    if postValue < 0
-                        R = qrs; S = postCrossing;
-                    else
-                        Q = qrs; R = postCrossing;
-                    end
-                end
-            end
-
-        end
-        % For a negative main wave, reverse the expected slope signs.
-    else   % Negative QRS: Qrs qrS QS
-
-        crossing = ...
-            search.zeroCrossing(flipud(w(max(1, leftSlope - round(preCrossingWindow * fs)):leftSlope - 1, 1)));
-        preCrossing = leftSlope - crossing;
-        if ~isempty(preCrossing)
-            peakOffsets = search.modulusMaxima( ...
-                flipud(w(max(1, preCrossing - round(preSlopeWindow * fs)):preCrossing, 2)), ...
-                2, 0, +1);
-            if peakOffsets
-                preSlope = preCrossing - peakOffsets(1) + 1;
-            else
-                preSlope = [];
-            end
-            preValue = w(preSlope, 2);
-
-            % Check for a notch on the preceding slope.
-            peakOffsets = search.modulusMaxima( ...
-                flipud(w(max(1, preSlope - round(preNotchWindow * fs)):preSlope - 1, 2)), ...
-                2, outerPreFraction * maxSlope, sign(w(preSlope, 2)));
-            if ~isempty(peakOffsets)
-                peakOffsets = preSlope - peakOffsets(end);
-                preSlope = peakOffsets;
-                preValue = sign(w(peakOffsets, 2)) * max(abs(preValue), abs(w(peakOffsets, 2)));
-            end
-
-            if isempty(preSlope) || preValue < 0 || abs(preValue) < preFraction * maxSlope
-                preCrossing = [];
-            end
-            if ~isempty(preCrossing)
-
-                crossing = ...
-                    search.zeroCrossing(flipud(w(max(1, preSlope - round(secondPreCrossingWindow * fs)):preSlope - 1, 1)));
-                outerPreCrossing = preSlope - crossing;
-                if ~isempty(outerPreCrossing)
-                    peakOffsets = search.modulusMaxima( ...
-                        flipud(w(max(1, outerPreCrossing - round(preSlopeWindow * fs)):outerPreCrossing, 2)), ...
-                        2, 0, -1);
-                    if peakOffsets
-                        outerPreSlope = outerPreCrossing - peakOffsets(1) + 1;
-                    else
-                        outerPreSlope = [];
-                    end
-                    outerPreValue = w(outerPreSlope, 2);
-
-                    if isempty(outerPreSlope) || outerPreValue > 0 || abs(outerPreValue) < outerPreFraction * maxSlope
-                        outerPreCrossing = [];
-                    end
-                end
-            end
-        end
-
-        % For a negative main wave, locate subsequent crossings on scale 2.
-        crossing = ...
-            search.zeroCrossing(w(rightSlope + 1:min(size(w, 1), rightSlope + round(postCrossingWindow * fs)), 2));
-        if ~isempty(rightSlope) && ~isempty(crossing)
-        postCrossing = rightSlope + crossing;
-        end
-
-        if ~isempty(postCrossing)
-            peakOffsets = search.modulusMaxima( ...
-                w(postCrossing:min(size(w, 1), postCrossing + round(postSlopeWindow * fs)), 2), ...
-                2, 0, -1);
-            if peakOffsets
-                postSlope = postCrossing + peakOffsets(1) - 1;
-            else
-                postSlope = [];
-            end
-            postValue = w(postSlope, 2);
-
-            % Check for a notch on the following slope.
-
-            % This notch search can extend beyond the current beat.
-            peakOffsets = search.modulusMaxima( ...
-                w(postSlope + 1:min(size(w, 1), postSlope + round(postNotchWindow * fs)), 2), ...
-                2, outerPostFraction * maxSlope, sign(w(postSlope, 2)));
-            if ~isempty(peakOffsets)
-                peakOffsets = postSlope + peakOffsets(end);
-                postSlope = peakOffsets;
-                postValue = sign(w(peakOffsets, 2)) * max(abs(postValue), abs(w(peakOffsets, 2)));
-            end
-
-            if isempty(postSlope) || postValue > 0 || abs(postValue) < postFraction * maxSlope
-                postCrossing = [];
-            end
-            if ~isempty(postCrossing)
-                crossing = ...
-                    search.zeroCrossing(w(postSlope + 1:min(size(w, 1), postSlope + round(secondPostCrossingWindow * fs)), 2));
-                outerPostCrossing = postSlope + crossing;
-                if ~isempty(outerPostCrossing)
-                    peakOffsets = search.modulusMaxima( ...
-                        w(outerPostCrossing:min(size(w, 1), outerPostCrossing + round(postSlopeWindow * fs)), 2), ...
-                        2, 0, +1);
-                    if peakOffsets
-                        outerPostSlope = outerPostCrossing + peakOffsets(1) - 1;
-                    else
-                        outerPostSlope = [];
-                    end
-
-                    outerPostValue = w(outerPostSlope, 2);
-                    if isempty(outerPostSlope) || outerPostValue < 0 || abs(outerPostValue) < outerPostFraction * maxSlope
-                        outerPostCrossing = [];
-                    end
-                end
-            end
-        end
-
-        % Reject isolated crossings too far from the main mark or their neighbour.
-        if (isempty(outerPreCrossing)) & (qrs - preCrossing) > maxPreDelay * fs
-            preCrossing = [];
-        end
-        if ~isempty(outerPreCrossing) & (preCrossing - outerPreCrossing) > maxPreSpacing * fs
-            outerPreCrossing = [];
-        end
-
-        if isempty(outerPostCrossing) & (postCrossing - qrs) > maxPostDelay * fs
-            postCrossing = [];
-        end
-        if ~isempty(outerPostCrossing) & (outerPostCrossing - postCrossing) > maxPostSpacing * fs
-            outerPostCrossing = [];
-        end
-
-        % Label the deflections around a negative main wave.
-
-        if isempty(preCrossing)
-            Q = qrs; R = postCrossing; S = outerPostCrossing;   % (Q)RS
-            if (isempty(postCrossing) && isempty(outerPostCrossing))   % no waves before nor after
-                Q = []; S = qrs; end   % QS complex
-        elseif isempty(postCrossing)
-            Q = outerPreCrossing; R = preCrossing; S = qrs;
-        else
-            if (~isempty(outerPostCrossing)) && (~isempty(outerPreCrossing))
-                if (abs(outerPreValue) > abs(outerPostValue))
-                    outerPostCrossing = [];
-                else
-                    outerPreCrossing = [];
-                end
-            end
-            % now there are not more than 4 possible waves
-            if ~isempty(outerPostCrossing)
-                if abs(outerPostValue) > abs(preValue)
-                    Q = qrs; R = postCrossing; S = outerPostCrossing;   % (Q)RS
-                else
-                    R = preCrossing;   % R(S)R'
-                    S = qrs;
-                    rPrime = postCrossing;
-                end
-            elseif ~isempty(outerPreCrossing)
-                if abs(outerPreValue) > abs(postValue)
-                    Q = outerPreCrossing; R = preCrossing; S = qrs;
-                else
-                    R = preCrossing; S = qrs; rPrime = postCrossing;   % R(S)R'
-                end
-            else
-                R = preCrossing; S = qrs; rPrime = postCrossing;   % R(S)R'
-            end
-
-        end
-
-    end
+    % Search both sides outwards from the main slopes, then label the complex.
+    [preCrossing, preSlope, preValue, outerPreCrossing, outerPreSlope, outerPreValue] = ...
+        sideWaves(qrs, leftSlope, -1, positive, w, maxSlope, fs, p.qrs);
+    [postCrossing, postSlope, postValue, outerPostCrossing, outerPostSlope, outerPostValue] = ...
+        sideWaves(qrs, rightSlope, 1, positive, w, maxSlope, fs, p.qrs);
+    [Q, R, S, rPrime] = labelWaves(qrs, positive, preCrossing, preValue, ...
+        outerPreCrossing, outerPreValue, postCrossing, postValue, outerPostCrossing, outerPostValue);
 
     onsetFactor = p.qrs.qOnsetFactor;   % constants used for onset and offset detection
     offsetFactor = sOffsetFactor;
@@ -691,5 +270,280 @@ if ~isempty(beatRange)
     position.S(beatRange(1):beatRange(2)) = blockMarks.S + recordSamples(1) - 1;
     position.Rprima(beatRange(1):beatRange(2)) = blockMarks.Rprima + recordSamples(1) - 1;
     position.QRSoff(beatRange(1):beatRange(2)) = blockMarks.QRSoff + recordSamples(1) - 1;
+end
+end
+
+
+%% FLANKINGSLOPES
+function [leftSlope, rightSlope, maxSlope, positive, supported] = flankingSlopes(qrs, w, support, fs, p)
+% FLANKINGSLOPES Locate the slopes flanking the main QRS mark.
+%
+%   [LEFTSLOPE, RIGHTSLOPE, MAXSLOPE, POSITIVE, SUPPORTED] = FLANKINGSLOPES(
+%   QRS, W, SUPPORT, FS, P) returns the scale-2 slope positions, reference
+%   magnitude and polarity. SUPPORTED is false at an unsupported ECG edge.
+search = waveletSearch();
+qrsHalfWindow = p.halfWindow;
+notchFraction = p.notchFraction;
+positive = false;
+supported = false;
+% Round the window samples after clipping both limits to the excerpt.
+slopeSamples = max(qrs - qrsHalfWindow * fs, 1):min(size(w, 1), qrs + qrsHalfWindow * fs);
+maxSlope = max(abs(w(round(slopeSamples), 2)));
+
+% Locate the slopes flanking the main QRS mark at scale 2.
+leftSlope = search.adjacentExtremum('before', w(max(qrs-round(qrsHalfWindow * fs), 1):qrs, 2), qrs);
+rightSlope = ...
+    search.adjacentExtremum('after', w(qrs:min(size(w, 1), qrs+round(qrsHalfWindow * fs)), 2), qrs);
+% Padding cannot establish the pair of slopes that labels QRS deflections.
+if qrs < support(1) || qrs > support(2) || ...
+        (isempty(leftSlope) && qrs - round(qrsHalfWindow * fs) < support(1)) || ...
+        (isempty(rightSlope) && qrs + round(qrsHalfWindow * fs) > support(2))
+    return
+end
+leftValue = w(leftSlope, 2);   % Amplitudes of leftSlope and rightSlope at scale 2
+rightValue = w(rightSlope, 2);
+
+% For same-sign slopes, look on both sides for an opposite slope.
+if (sign(leftValue) == sign(rightValue))
+    peakOffsets = search.modulusMaxima( ...
+        w(rightSlope + 1:min(rightSlope + round(p.postOppositeWindow * fs), size(w, 1)), 2), ...
+        2, 0, -sign(rightValue));
+    if peakOffsets
+        alternateRight = rightSlope + peakOffsets(1);
+    else
+        alternateRight = [];
+    end
+
+    peakOffsets = search.modulusMaxima( ...
+        flipud(w(max(1, leftSlope - round(p.preOppositeWindow * fs)):leftSlope - 1, 2)), ...
+        2, 0, -sign(leftValue));
+    if peakOffsets
+        alternateLeft = leftSlope - peakOffsets(1);
+    else
+        alternateLeft = [];
+    end
+
+    if ~isempty(alternateLeft) && (isempty(alternateRight) || abs(w(alternateLeft, 2)) >= abs(w(alternateRight, 2)))
+        leftSlope = alternateLeft;
+        leftValue = w(leftSlope, 2);
+    elseif ~isempty(alternateRight)
+        rightSlope = alternateRight;
+        rightValue = w(rightSlope, 2);
+    end
+end
+
+% Extend the main slopes over nearby notches of the same polarity.
+leftNotches = search.modulusMaxima( ...
+    flipud(w(max(1, leftSlope - round(p.prePeakWindow * fs)):leftSlope - 1, 2)), ...
+    2, notchFraction * maxSlope, sign(w(leftSlope, 2)));
+rightNotches = search.modulusMaxima( ...
+    w(rightSlope + 1:fix(min(rightSlope + round(p.postPeakWindow * fs), size(w, 1))), 2), ...
+    2, notchFraction * maxSlope, sign(w(rightSlope, 2)));
+
+if ~isempty(leftNotches)
+    leftNotches = leftSlope - leftNotches(end);
+    leftSlope = leftNotches;
+    leftValue = max(w(leftNotches, 2), leftValue);
+end
+
+if ~isempty(rightNotches)
+    rightNotches = rightSlope + rightNotches(end);
+    rightSlope = rightNotches;
+    rightValue = max(rightValue, w(rightNotches, 2));
+end
+
+% The sign of the flanking slopes determines the polarity of the main wave.
+positive = ~isempty(leftValue) && ~isempty(rightValue) && leftValue > 0 && rightValue < 0;
+supported = true;
+end
+
+
+%% SIDEWAVES
+function [crossing, slope, value, outerCrossing, outerSlope, outerValue] = ...
+    sideWaves(qrs, mainSlope, step, positive, w, maxSlope, fs, p)
+% SIDEWAVES Locate up to two deflections on one side of the main QRS wave.
+%
+%   [CROSSING, SLOPE, VALUE, OUTERCROSSING, OUTERSLOPE, OUTERVALUE] =
+%   SIDEWAVES(QRS, MAINSLOPE, STEP, POSITIVE, W, MAXSLOPE, FS, P) searches
+%   before (-1) or after (+1) the main slope. Missing deflections have
+%   empty crossings. Positions are excerpt samples.
+search = waveletSearch();
+crossing = []; slope = []; value = [];
+outerCrossing = []; outerSlope = []; outerValue = [];
+if isempty(mainSlope)
+    return
+end
+
+% Select direction-specific windows and amplitude thresholds.
+if step < 0
+    crossingWindow = p.preCrossingWindow;
+    slopeWindow = p.preSlopeWindow;
+    notchWindow = p.preNotchWindow;
+    secondWindow = p.secondPreCrossingWindow;
+    fraction = p.preFraction;
+    outerFraction = p.outerPreFraction;
+    maxDelay = p.maxPreDelay * fs;
+    maxSpacing = p.maxPreSpacing * fs;
+else
+    crossingWindow = p.postCrossingWindow;
+    slopeWindow = p.postSlopeWindow;
+    notchWindow = p.postNotchWindow;
+    secondWindow = p.secondPostCrossingWindow;
+    fraction = p.postFraction;
+    outerFraction = p.outerPostFraction;
+    maxDelay = p.maxPostDelay * fs;
+    maxSpacing = p.maxPostSpacing * fs;
+end
+
+% Only a negative main wave uses scale 2 for subsequent crossings.
+crossingScale = 1;
+polarity = step;
+if positive
+    maxDelay = round(maxDelay);
+    maxSpacing = round(maxSpacing);
+else
+    polarity = -step;
+    if step > 0
+        crossingScale = 2;
+    end
+end
+
+% Find a crossing from the main slope, then a slope from that crossing.
+samples = outward(mainSlope, step, round(crossingWindow * fs), size(w, 1));
+offset = search.zeroCrossing(w(samples, crossingScale));
+if isempty(offset)
+    return
+end
+candidate = samples(offset);
+samples = [candidate outward(candidate, step, round(slopeWindow * fs), size(w, 1))];
+peaks = search.modulusMaxima(w(samples, 2), 2, 0, polarity);
+if isempty(peaks)
+    return
+end
+slope = samples(peaks(1));
+value = w(slope, 2);
+
+% For a notched slope, use the outer peak and the larger magnitude.
+samples = outward(slope, step, round(notchWindow * fs), size(w, 1));
+peaks = search.modulusMaxima(w(samples, 2), 2, outerFraction * maxSlope, sign(value));
+if ~isempty(peaks)
+    slope = samples(peaks(end));
+    value = sign(w(slope, 2)) * max(abs(value), abs(w(slope, 2)));
+end
+if polarity * value < 0 || abs(value) < fraction * maxSlope
+    return
+end
+crossing = candidate;
+
+% Look for an outer deflection of opposite polarity.
+samples = outward(slope, step, round(secondWindow * fs), size(w, 1));
+offset = search.zeroCrossing(w(samples, crossingScale));
+if ~isempty(offset)
+    candidate = samples(offset);
+    samples = [candidate outward(candidate, step, round(slopeWindow * fs), size(w, 1))];
+    peaks = search.modulusMaxima(w(samples, 2), 2, 0, -polarity);
+    if ~isempty(peaks)
+        outerSlope = samples(peaks(1));
+        outerValue = w(outerSlope, 2);
+        if polarity * outerValue <= 0 && abs(outerValue) >= outerFraction * maxSlope
+            outerCrossing = candidate;
+        end
+    end
+end
+
+% Reject isolated crossings too far from the main mark or their neighbour.
+if isempty(outerCrossing)
+    if abs(crossing - qrs) > maxDelay
+        crossing = [];
+    end
+elseif abs(outerCrossing - crossing) > maxSpacing
+    outerCrossing = [];
+end
+end
+
+
+%% OUTWARD
+function samples = outward(start, step, count, limit)
+% OUTWARD Return excerpt samples beyond a slope in search order.
+%
+%   SAMPLES = OUTWARD(START, STEP, COUNT, LIMIT) takes up to COUNT samples
+%   after START in direction STEP, clipped to the interval [1, LIMIT].
+last = max(1, min(limit, start + step * count));
+samples = start + step:step:last;
+end
+
+
+%% LABELWAVES
+function [Q, R, S, rPrime] = labelWaves(qrs, positive, preCrossing, preValue, ...
+    outerPreCrossing, outerPreValue, postCrossing, postValue, outerPostCrossing, outerPostValue)
+% LABELWAVES Assign Q, R, S and R prime around the main deflection.
+%
+%   [Q, R, S, RPRIME] = LABELWAVES(QRS, POSITIVE, PRECROSSING, PREVALUE,
+%   OUTERPRECROSSING, OUTERPREVALUE, POSTCROSSING, POSTVALUE,
+%   OUTERPOSTCROSSING, OUTERPOSTVALUE) uses the main polarity and relative
+%   slope magnitudes. Absent deflections return empty positions.
+Q = []; S = []; rPrime = [];
+
+% With deflections on only one side, polarity fixes the morphology.
+if isempty(preCrossing)
+    if positive
+        R = qrs; S = postCrossing; rPrime = outerPostCrossing;   % RSR' or RS or R
+    elseif isempty(postCrossing)
+        R = []; S = qrs;   % QS complex
+    else
+        Q = qrs; R = postCrossing; S = outerPostCrossing;   % (Q)RS
+    end
+    return
+elseif isempty(postCrossing)
+    if ~positive
+        Q = outerPreCrossing; R = preCrossing; S = qrs;
+    elseif ~isempty(outerPreCrossing)
+        R = outerPreCrossing; S = preCrossing; rPrime = qrs;   % RSR'
+    else
+        Q = preCrossing; R = qrs;   % QR
+    end
+    return
+end
+
+% Keep the stronger outer wave, then compare it to the opposite inner wave.
+if ~isempty(outerPostCrossing) && ~isempty(outerPreCrossing)
+    if abs(outerPreValue) > abs(outerPostValue)
+        outerPostCrossing = [];
+    else
+        outerPreCrossing = [];
+    end
+end
+if ~isempty(outerPostCrossing) && abs(outerPostValue) > abs(preValue)
+    if positive
+        R = qrs; S = postCrossing; rPrime = outerPostCrossing;
+    else
+        Q = qrs; R = postCrossing; S = outerPostCrossing;
+    end
+    return
+elseif ~isempty(outerPreCrossing) && abs(outerPreValue) > abs(postValue)
+    if positive
+        R = outerPreCrossing; S = preCrossing; rPrime = qrs;
+    else
+        Q = outerPreCrossing; R = preCrossing; S = qrs;
+    end
+    return
+end
+
+if ~positive
+    R = preCrossing; S = qrs; rPrime = postCrossing;   % R(S)R'
+elseif isempty(outerPreCrossing) && isempty(outerPostCrossing) && preCrossing == qrs
+    if preValue < 0
+        Q = preCrossing; R = postCrossing;
+    else
+        R = preCrossing; S = postCrossing;
+    end
+elseif isempty(outerPreCrossing) && isempty(outerPostCrossing) && postCrossing == qrs
+    if postValue < 0
+        R = qrs; S = postCrossing;
+    else
+        Q = qrs; R = postCrossing;
+    end
+else
+    Q = preCrossing; R = qrs; S = postCrossing;   % QRS
 end
 end
